@@ -7,12 +7,13 @@ import { join } from 'node:path'
 import { NotificationManagerToken, StorageManagerToken } from '@strutvane/framework'
 import { sql } from '@strutvane/framework/database'
 import { describe, expect, it } from 'vitest'
-import { FormSubmitted } from '../src/notify.ts'
+import { submittedNotification } from '../src/notify.ts'
 import { actor, type FormsApp, formsApp } from './helpers/app.ts'
 
 const admin = actor('admin-1', ['admin'])
 const member = actor('member-1', ['member'])
 const stranger = actor('stranger-1', [])
+const FormSubmitted = submittedNotification('default')
 
 const PDF = new TextEncoder().encode(
   '%PDF-1.4\n%âãÏÓ\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n',
@@ -29,7 +30,7 @@ async function form(t: FormsApp, body: Record<string, unknown>, publish = true) 
     body: { name: 'Contact', access: 'public', ...body },
   })
   expect(created.status, JSON.stringify(created.body)).toBe(201)
-  const data = created.body['data'] as { id: number; publicKey: string }
+  const data = created.body['data'] as { id: string; publicKey: string }
   if (publish)
     expect((await t.json('POST', `/api/_forms/${data.id}/publish`, { actor: admin })).status).toBe(
       200,
@@ -152,7 +153,7 @@ describe.each(['sqlite', 'pglite'] as const)('public API (%s)', (engine) => {
     expect(bad.status).toBe(422)
     expect(
       (bad.body['issues'] as { field: string; code: string }[]).map((i) => `${i.field}:${i.code}`),
-    ).toEqual(['admin:unknown_key', 'email:invalid_email', 'age:out_of_range'])
+    ).toEqual(['admin:unknown_key', 'email:invalid_email', 'age:too_small'])
     expect(JSON.stringify(bad.body)).not.toContain('nope')
     expect(
       (await t.json('POST', `/api/_forms/public/${f.publicKey}`, { body: ['x'] })).status,
@@ -324,9 +325,10 @@ describe.each(['sqlite', 'pglite'] as const)('public API (%s)', (engine) => {
       expect(response.status).toBe(503)
       expect(JSON.stringify(response.body)).not.toMatch(/html|fields\.0/)
     }
-    expect(t.logger.messages('warn')).toContain(
-      'form-builder: a published version no longer passes its checks',
+    const logged = t.logger.entries.find(
+      (entry) => entry.message === 'form-builder: a stored value failed its checks',
     )
+    expect(logged?.fields).toMatchObject({ form: f.id, part: 'definition' })
   })
 
   it('keeps no usable link key in the global link table', async () => {
@@ -373,7 +375,7 @@ describe.each(['sqlite', 'pglite'] as const)('public API (%s)', (engine) => {
     const sent = await t.call('POST', path, { raw: data })
     expect(sent.status, await sent.clone().text()).toBe(201)
     const list = await t.json('GET', '/api/_forms/submissions', { actor: admin })
-    const [submission] = list.body['data'] as { id: number; answers: Record<string, unknown> }[]
+    const [submission] = list.body['data'] as { id: string; answers: Record<string, unknown> }[]
     expect(submission?.answers).toMatchObject({ email: 'a@b.io', topics: ['a', 'b'] })
     // Files of one field keep the parser's order, which is upload completion (RFC-0040 gap 10).
     const files = (submission?.answers['cv'] ?? []) as {
@@ -442,7 +444,7 @@ describe.each(['sqlite', 'pglite'] as const)('public API (%s)', (engine) => {
     expect(refused.status).toBe(422)
     const body = (await refused.json()) as { issues: { field: string; code: string }[] }
     expect(body.issues[0]?.field).toBe('cv.0')
-    expect(['active_content', 'file_type_not_allowed']).toContain(body.issues[0]?.code)
+    expect(body.issues[0]?.code).toBe('file_type_not_allowed')
     const invalidEmail = new FormData()
     invalidEmail.append('email', 'nope')
     invalidEmail.append('cv', new Blob([PDF]), 'cv.pdf')
@@ -474,7 +476,9 @@ describe.each(['sqlite', 'pglite'] as const)('public API (%s)', (engine) => {
     const stored = storedFiles(t)
     expect(stored).toHaveLength(1)
     // The local disk's private root; the key never holds the client's file name.
-    expect(stored[0]).toMatch(/[\\/]private[\\/]form-builder[\\/]\d+[\\/][0-9a-f-]{36}\.pdf$/)
+    expect(stored[0]).toMatch(
+      /[\\/]private[\\/]form-builder[\\/][0-9a-f-]{36}[\\/][0-9a-f-]{36}\.pdf$/,
+    )
     expect((await t.json('DELETE', `/api/_forms/${f.id}`, { actor: admin })).status).toBe(204)
     expect(storedFiles(t)).toEqual([])
   })
@@ -495,7 +499,7 @@ describe.each(['sqlite', 'pglite'] as const)('public API (%s)', (engine) => {
   })
 
   it('stops mailing once the team’s hourly budget is spent', async () => {
-    const t = await formsApp({ engine, settings: { rateLimit: { mailsPerHour: 3 } } })
+    const t = await formsApp({ engine, settings: { notify: { perTenantPerHour: 3 } } })
     const fake = t.app.make(NotificationManagerToken).fake()
     const f = await form(t, {
       fields: EMAIL,
@@ -516,6 +520,157 @@ describe.each(['sqlite', 'pglite'] as const)('public API (%s)', (engine) => {
     expect(
       (await t.json('GET', '/api/_forms/submissions', { actor: admin })).body['data'],
     ).toHaveLength(2)
+  })
+
+  it('limits each inbox across forms, so one address can’t be mailed in bulk', async () => {
+    const t = await formsApp({ engine, settings: { notify: { perAddressPerHour: 2 } } })
+    const fake = t.app.make(NotificationManagerToken).fake()
+    const one = await form(t, { fields: EMAIL, settings: { notify: ['team@example.com'] } })
+    const two = await form(t, { fields: EMAIL, settings: { notify: ['team@example.com'] } })
+    for (const [n, f] of [one, two, one].entries())
+      expect(
+        (
+          await t.json('POST', `/api/_forms/public/${f.publicKey}`, {
+            body: { email: 'a@b.io' },
+            ip: `198.51.100.${n + 1}`,
+          })
+        ).status,
+      ).toBe(201)
+    fake.assertSentTimes(FormSubmitted, 2)
+  })
+
+  it('sends after the response, never holding the request, when notify.queue is false', async () => {
+    const t = await formsApp({ engine, settings: { notify: { queue: false } } })
+    const fake = t.app.make(NotificationManagerToken).fake()
+    const f = await form(t, { fields: EMAIL, settings: { notify: ['team@example.com'] } })
+    const response = await t.json('POST', `/api/_forms/public/${f.publicKey}`, {
+      body: { email: 'a@b.io' },
+    })
+    expect(response.status).toBe(201)
+    // The deferred send runs once the response is done.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    fake.assertSentTimes(submittedNotification(false), 1)
+  })
+
+  it('refuses a post another site sends through the visitor’s browser, before counting it', async () => {
+    const t = await formsApp({ engine, settings: { rateLimit: { perAddressAllForms: 1 } } })
+    const f = await form(t, { fields: EMAIL })
+    const path = `/api/_forms/public/${f.publicKey}`
+    const unknown = await t.json('GET', '/api/_forms/public/AAAAAAAAAAAAAAAAAAAAAA', {
+      ip: '198.51.100.99',
+    })
+    for (const headers of [
+      { 'sec-fetch-site': 'cross-site' },
+      { 'sec-fetch-site': 'same-site' },
+      { origin: 'https://evil.example' },
+      { origin: 'http://localhost.evil.example' },
+      { origin: 'null' },
+    ]) {
+      const response = await t.call('POST', path, {
+        raw: JSON.stringify({ email: 'a@b.io' }),
+        headers: { 'content-type': 'application/json', ...headers },
+        ip: '198.51.100.7',
+      })
+      expect(response.status, JSON.stringify(headers)).toBe(404)
+      expect(await response.json()).toEqual(unknown.body)
+    }
+    // Same origin, or a client that sends neither header (a server, curl): accepted, and the
+    // refused posts above spent nothing of that address's budget.
+    for (const headers of [{ 'sec-fetch-site': 'same-origin', origin: 'http://localhost' }, {}])
+      expect(
+        (
+          await t.call('POST', path, {
+            raw: JSON.stringify({ email: 'a@b.io' }),
+            headers: { 'content-type': 'application/json', ...headers },
+            ip: headers.origin === undefined ? '198.51.100.8' : '198.51.100.7',
+          })
+        ).status,
+      ).toBe(201)
+  })
+
+  it('counts showing a form against the address’s budget too', async () => {
+    const t = await formsApp({ engine, settings: { rateLimit: { perAddressAllForms: 2 } } })
+    const f = await form(t, { fields: EMAIL })
+    const path = `/api/_forms/public/${f.publicKey}`
+    expect((await t.json('GET', path, { ip: '198.51.100.5' })).status).toBe(200)
+    expect((await t.json('GET', path, { ip: '198.51.100.5' })).status).toBe(200)
+    expect((await t.json('GET', path, { ip: '198.51.100.5' })).status).toBe(429)
+    expect((await t.json('GET', path, { ip: '198.51.100.6' })).status).toBe(200)
+  })
+
+  it('answers 409 when the answers were made for an older version, and takes the current one', async () => {
+    const t = await formsApp({ engine })
+    const f = await form(t, { fields: EMAIL })
+    await t.json('PATCH', `/api/_forms/${f.id}`, {
+      actor: admin,
+      body: { fields: [...EMAIL, { name: 'note', type: 'text', label: 'Note' }] },
+    })
+    await t.json('POST', `/api/_forms/${f.id}/publish`, { actor: admin })
+    const path = `/api/_forms/public/${f.publicKey}`
+    const stale = await t.json('POST', path, { body: { email: 'a@b.io', _version: 1 } })
+    expect(stale.status).toBe(409)
+    expect(stale.body['code']).toBe('form_builder_conflict')
+    for (const bad of [0, -1, 'x', 1.5, null, '02'])
+      expect(
+        (await t.json('POST', path, { body: { email: 'a@b.io', _version: bad } })).body['issues'],
+      ).toMatchObject([{ field: '_version', code: 'invalid_type' }])
+    expect((await t.json('POST', path, { body: { email: 'a@b.io', _version: 2 } })).status).toBe(
+      201,
+    )
+    expect((await t.json('POST', path, { body: { email: 'a@b.io', _version: '2' } })).status).toBe(
+      201,
+    )
+    const [stored] = (await t.json('GET', '/api/_forms/submissions', { actor: admin })).body[
+      'data'
+    ] as { answers: Record<string, unknown>; version: number }[]
+    expect(stored?.answers).not.toHaveProperty('_version')
+    expect(stored?.version).toBe(2)
+  })
+
+  it('checks the key again against the form itself, so a wrong index row opens nothing', async () => {
+    const t = await formsApp({ engine })
+    const a = await form(t, { fields: EMAIL })
+    const b = await form(t, { fields: EMAIL })
+    const [rowB] = await t.raw(sql`SELECT id FROM form_builder_forms WHERE uuid = ${b.id}`)
+    // Point A's index row at form B: the key is A's, the row found is B's.
+    await t.raw(sql`UPDATE form_builder_endpoints SET form_id = ${Number(rowB?.['id'])}`)
+    const response = await t.json('POST', `/api/_forms/public/${a.publicKey}`, {
+      body: { email: 'a@b.io' },
+    })
+    expect(response.status).toBe(404)
+    expect(t.logger.entries).toContainEqual(
+      expect.objectContaining({
+        message: 'form-builder: endpoint index mismatch',
+        fields: { form: b.id },
+      }),
+    )
+  })
+
+  it('budgets upload bytes per form and hour', async () => {
+    const t = await formsApp({
+      engine,
+      settings: { uploads: { maxFileSize: 4096, maxBytesPerFormPerHour: 5000 } },
+    })
+    const f = await form(t, {
+      fields: [{ name: 'cv', type: 'file', label: 'CV', rules: { accept: ['application/pdf'] } }],
+    })
+    const send = async (n: number) => {
+      const data = new FormData()
+      data.append('cv', new Blob([PDF, new Uint8Array(2000)]), 'cv.pdf')
+      return t.call('POST', `/api/_forms/public/${f.publicKey}`, {
+        raw: data,
+        ip: `198.51.100.${n}`,
+      })
+    }
+    expect((await send(1)).status).toBe(201)
+    // One address gets a share of the form's budget (here one largest file's worth).
+    expect((await send(1)).status).toBe(429)
+    expect((await send(2)).status).toBe(201)
+    expect((await send(3)).status).toBe(429)
+    expect(storedFiles(t)).toHaveLength(2)
+    // A refusal for bytes spent none of the form's accepted answers.
+    const list = await t.json('GET', '/api/_forms/submissions', { actor: admin })
+    expect(list.body['data']).toHaveLength(2)
   })
 
   it('sweeps files no submission names when a form is deleted', async () => {

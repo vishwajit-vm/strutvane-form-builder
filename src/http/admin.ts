@@ -95,13 +95,16 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
         ctx.request,
       )
 
-  /** The form of `{form}` if it exists and may be viewed, else the same 404. */
-  const visibleForm = async (
-    id: string,
+  /** The form of `{form}` (a uuid) if it exists and may be viewed, else the same 404. */
+  const visibleForm = async (id: string, registry: PolicyRegistry, user: AuthUser): Promise<Row> =>
+    viewable(await forms.row(id), registry, user)
+
+  /** `row` if it exists and may be viewed, else the same 404. */
+  const viewable = async (
+    row: Row | undefined,
     registry: PolicyRegistry,
     user: AuthUser,
   ): Promise<Row> => {
-    const row = await forms.row(id)
     if (row === undefined || !(await mayForm(registry, 'view', user, subjectOf(row))))
       throw new FormBuilderError('form_builder_not_found')
     return row
@@ -116,7 +119,7 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
   const visibleSubmission = async (id: string, registry: PolicyRegistry, user: AuthUser) => {
     const row = await submissions.row(id)
     if (row === undefined) throw new FormBuilderError('form_builder_not_found')
-    const form = await forms.row(String(row['form_id']))
+    const form = await forms.rowById(Number(row['form_id']))
     if (
       form === undefined ||
       !(await mayForm(registry, 'view', user, subjectOf(form))) ||
@@ -176,7 +179,7 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
       const failed = await builder.deleteRow(row)
       if (failed > 0)
         logger.warn('form-builder: some files could not be deleted', {
-          form: Number(row['id']),
+          form: String(row['uuid']),
           files: failed,
         })
       return json(204, null)
@@ -195,12 +198,13 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
       const row = await visibleForm(ctx.param('form'), registry, user)
       await need(registry, 'exportSubmissions', user, row)
       const formId = Number(row['id'])
+      const formUuid = String(row['uuid'])
       const columns = await exportColumns(builder, formId)
       const max = forms.settings.exportMaxRows
       const total = await submissions.count(formId)
       const truncated = total > max
       logger.info('form-builder: export', {
-        form: formId,
+        form: formUuid,
         rows: Math.min(total, max),
         actor: actorIdOf(user),
       })
@@ -232,7 +236,7 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
               const answers = isPlainObject(submission['answers']) ? submission['answers'] : {}
               const created = submission['created_at']
               chunk += csvLine([
-                Number(submission['id']),
+                String(submission['uuid']),
                 version,
                 created instanceof Date ? created.toISOString() : String(created ?? ''),
                 ...columns.map((column) =>
@@ -243,7 +247,7 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
             controller.enqueue(encoder.encode(chunk))
           } catch (error) {
             logger.warn('form-builder: export failed while streaming', {
-              form: formId,
+              form: formUuid,
               error: error instanceof Error ? error.name : typeof error,
             })
             controller.error(new Error('export failed'))
@@ -256,7 +260,7 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
       return attachment(
         stream,
         'text/csv; charset=utf-8',
-        `attachment; filename="form-${formId}.csv"`,
+        `attachment; filename="form-${formUuid}.csv"`,
         {
           ...(truncated ? { 'x-form-builder-truncated': 'true' } : {}),
         },
@@ -265,15 +269,17 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
 
     submissions: serve('submissions', async (ctx, user, registry) => {
       const query = parseSubmissionsQuery(ctx.query)
+      let form: number | undefined
       if (query.form !== undefined) {
-        const row = await visibleForm(String(query.form), registry, user)
+        const row = await visibleForm(query.form, registry, user)
         await need(registry, 'viewSubmissions', user, row)
+        form = Number(row['id'])
       }
       const guard = formGuard(registry, user)
       return json(
         200,
         await submissions.list({
-          ...(query.form === undefined ? {} : { form: query.form }),
+          ...(form === undefined ? {} : { form }),
           ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
           limit: query.limit,
           visible: async (form) =>
@@ -292,13 +298,13 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
       parseNoQuery(ctx.query)
       const row = await submissions.row(ctx.param('submission'))
       if (row === undefined) return problem('form_builder_not_found')
-      const form = await visibleForm(String(row['form_id']), registry, user)
+      const form = await viewable(await forms.rowById(Number(row['form_id'])), registry, user)
       await need(registry, 'deleteSubmissions', user, form)
       const failed = await submissions.delete(row)
       if (failed > 0)
         logger.warn('form-builder: some files could not be deleted', {
-          form: Number(form['id']),
-          submission: Number(row['id']),
+          form: String(form['uuid']),
+          submission: String(row['uuid']),
           files: failed,
         })
       return json(204, null)

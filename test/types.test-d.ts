@@ -40,11 +40,15 @@ describe('types', () => {
 
   it('the facade gives the builder, whose views are read-only', () => {
     expectTypeOf(forms).returns.toEqualTypeOf<FormBuilder>()
-    expectTypeOf<FormView['id']>().toEqualTypeOf<number>()
+    // Public ids are UUIDv7 strings: the internal integer key never leaves the package.
+    expectTypeOf<FormView['id']>().toEqualTypeOf<string>()
     const view = {} as FormView
     // @ts-expect-error views are read-only
     view.status = 'closed'
-    // @ts-expect-error ids are numbers or numeric strings, never objects
-    void ({} as FormBuilder).find({ id: 1 })
+    // @ts-expect-error ids are uuid strings, never numbers
+    void ({} as FormBuilder).find(1)
+    // @ts-expect-error a token-typed ability outside the list does not compile
+    const ability: FormAbility = 'edit'
+    void ability
   })
 })

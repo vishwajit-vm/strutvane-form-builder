@@ -6,7 +6,7 @@
 import { app } from '@strutvane/framework'
 import type { FormBuilder } from './builder.ts'
 import { FormBuilderError } from './errors.ts'
-import { FormBuilderToken } from './tokens.ts'
+import { FormBuilderServiceToken } from './tokens.ts'
 
 /**
  * The app's {@link FormBuilder}.
@@ -17,6 +17,7 @@ import { FormBuilderToken } from './tokens.ts'
  */
 export function forms(): FormBuilder {
   const container = app().container
-  if (!container.has(FormBuilderToken)) throw new FormBuilderError('form_builder_not_installed')
-  return container.make(FormBuilderToken)
+  if (!container.has(FormBuilderServiceToken))
+    throw new FormBuilderError('form_builder_not_installed')
+  return container.make(FormBuilderServiceToken)
 }

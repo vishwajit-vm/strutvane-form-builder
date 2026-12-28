@@ -44,7 +44,7 @@ import { afterEach } from 'vitest'
 import type { FormBuilder } from '../../src/builder.ts'
 import { MIGRATION_FILE_NAME, migrationSource } from '../../src/install/stubs.ts'
 import { FormBuilderServiceProvider } from '../../src/provider.ts'
-import { FormBuilderToken } from '../../src/tokens.ts'
+import { FormBuilderServiceToken } from '../../src/tokens.ts'
 
 /** A generated 32-byte key (never a fixed test value). */
 export const APP_KEY: string = `base64:${randomBytes(32).toString('base64')}`
@@ -87,10 +87,14 @@ export class MemoryLogger implements Logger {
   }
 }
 
-/** A clock that only moves when told to. */
+/**
+ * A clock that only moves when told to. It starts at the real time: the ORM stamps `created_at`
+ * from the wall clock, so prune tests advance from there (a fixed start would stop matching the
+ * stored timestamps as the calendar moves on).
+ */
 export class StepClock implements Clock {
   #now: number
-  constructor(start: number = Date.UTC(2026, 11, 13, 10, 0, 0)) {
+  constructor(start: number = Date.now()) {
     this.#now = start
   }
   now(): number {
@@ -373,7 +377,7 @@ export async function formsApp(options: FormsAppOptions = {}): Promise<FormsApp>
       }
     },
     as(tenant, work) {
-      const builder = app.make(FormBuilderToken)
+      const builder = app.make(FormBuilderServiceToken)
       return app.run(() =>
         tenant === undefined ? work(builder) : runWithTenant(tenant, () => work(builder)),
       )

@@ -227,13 +227,17 @@ function answerOf<TFile extends FileLike>(
       let value: number
       if (typeof raw === 'number') value = raw
       else if (typeof raw === 'string' && DECIMAL.test(raw.trim())) value = Number(raw.trim())
-      else return wrong('invalid_number')
-      if (!Number.isFinite(value) || Math.abs(value) > MAX_NUMBER) return wrong('invalid_number')
+      else return wrong('invalid_type')
+      if (!Number.isFinite(value) || Math.abs(value) > MAX_NUMBER) return wrong('invalid_type')
       if (rules.integer === true && !Number.isInteger(value)) return wrong('not_integer')
       const min = rules.min ?? -MAX_NUMBER
       const max = rules.max ?? MAX_NUMBER
-      if (value < min || value > max) {
-        issues.push(issue(at, 'out_of_range', { min, max }, label))
+      if (value < min) {
+        issues.push(issue(at, 'too_small', { min }, label))
+        return null
+      }
+      if (value > max) {
+        issues.push(issue(at, 'too_big', { max }, label))
         return null
       }
       // -0 is stored as 0: JSON has no negative zero, and a CSV cell "-0" would look like text.
@@ -242,8 +246,7 @@ function answerOf<TFile extends FileLike>(
     case 'select': {
       if (raw === undefined || raw === null || raw === '') return missing()
       if (typeof raw !== 'string') return wrong()
-      if (!(field.options ?? []).some((option) => option.value === raw))
-        return wrong('not_an_option')
+      if (!(field.options ?? []).some((option) => option.value === raw)) return wrong('not_in_list')
       return raw
     }
     case 'multiselect': {
@@ -254,11 +257,14 @@ function answerOf<TFile extends FileLike>(
       const list = typeof raw === 'string' ? [raw] : raw
       if (!Array.isArray(list) || !list.every((item) => typeof item === 'string')) return wrong()
       const options = field.options ?? []
-      if (list.length > options.length) return wrong('too_many')
+      if (list.length > options.length) {
+        issues.push(issue(at, 'too_big', { max: rules.maxItems ?? options.length }, label))
+        return null
+      }
       const chosen = new Set(list as string[])
       if (chosen.size !== list.length) return wrong('invalid_type')
       if (![...chosen].every((value) => options.some((option) => option.value === value)))
-        return wrong('not_an_option')
+        return wrong('not_in_list')
       // Definition order, so the same choice always stores the same array.
       const value = options.map((option) => option.value).filter((item) => chosen.has(item))
       if (value.length === 0 && required) {
@@ -266,11 +272,11 @@ function answerOf<TFile extends FileLike>(
         return null
       }
       if (rules.minItems !== undefined && value.length < rules.minItems && value.length > 0) {
-        issues.push(issue(at, 'too_few', { min: rules.minItems }, label))
+        issues.push(issue(at, 'too_small', { min: rules.minItems }, label))
         return null
       }
       if (rules.maxItems !== undefined && value.length > rules.maxItems) {
-        issues.push(issue(at, 'too_many', { max: rules.maxItems }, label))
+        issues.push(issue(at, 'too_big', { max: rules.maxItems }, label))
         return null
       }
       return Object.freeze(value)
@@ -283,7 +289,8 @@ function answerOf<TFile extends FileLike>(
       else if (typeof raw === 'string' && FALSE_TEXT.has(raw.toLowerCase())) value = false
       else return wrong()
       if (required && !value) {
-        issues.push(issue(at, 'must_accept', {}, label))
+        // An "I agree" box: required means checked (the framework's `required` code).
+        issues.push(issue(at, 'required', {}, label))
         return null
       }
       return value
@@ -292,11 +299,11 @@ function answerOf<TFile extends FileLike>(
       if (raw === undefined || raw === null || raw === '') return missing()
       if (typeof raw !== 'string' || !isCalendarDate(raw)) return wrong('invalid_date')
       if (rules.after !== undefined && raw < rules.after) {
-        issues.push(issue(at, 'date_too_early', { min: rules.after }, label))
+        issues.push(issue(at, 'too_small', { min: rules.after }, label))
         return null
       }
       if (rules.before !== undefined && raw > rules.before) {
-        issues.push(issue(at, 'date_too_late', { max: rules.before }, label))
+        issues.push(issue(at, 'too_big', { max: rules.before }, label))
         return null
       }
       return raw
@@ -329,7 +336,14 @@ function answerOf<TFile extends FileLike>(
         } else if (isActiveContent(file.detectedMime)) {
           // Even when an `accept` pattern would match: content that runs in a browser is never
           // kept (RFC-0040 §8).
-          issues.push(issue(where, 'active_content', {}, label))
+          issues.push(
+            issue(
+              where,
+              'file_type_not_allowed',
+              { accept: (rules.accept ?? []).join(', ') },
+              label,
+            ),
+          )
           ok = false
         } else if (rules.accept !== undefined && !mimeMatches(file.detectedMime, rules.accept)) {
           issues.push(

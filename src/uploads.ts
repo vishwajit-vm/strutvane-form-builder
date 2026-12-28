@@ -3,7 +3,7 @@
  *
  * Files are accepted by the framework's multipart parser (sizes enforced while streaming, the type
  * sniffed from the bytes) and judged by the compiled validator; this module only stores the ones
- * that passed. Keys are random (`form-builder/<formId>/<uuid>.<ext>`): the client's file name is
+ * that passed. Keys are random (`form-builder/<form uuid>/<uuid>.<ext>`): the client's file name is
  * kept for display only and never becomes part of a path. In a tenancy app every file goes to the
  * tenant's prefix of the disk (`StorageManager.forTenant`).
  *
@@ -13,6 +13,8 @@ import { randomUUID } from 'node:crypto'
 import type { StorageManager } from '@strutvane/framework'
 import type { StorageDisk } from '@strutvane/framework/contracts'
 import { isPlainObject } from './definition.ts'
+import { corrupt } from './errors.ts'
+import { uuidOf } from './names.ts'
 
 /**
  * What a submission keeps of one stored file.
@@ -80,21 +82,38 @@ export function diskOf(place: FilePlace): StorageDisk {
 }
 
 /**
+ * A form's file folder, `form-builder/<uuid>`. The uuid comes from a stored row: one that isn't
+ * a canonical uuid (a hand-edited or half-migrated row) would name a shared folder such as
+ * `form-builder/null`, which a sweep would then empty for other forms, so it is refused (503,
+ * logged) before anything is stored or swept.
+ *
+ * @throws FormBuilderError `form_builder_unavailable` for a malformed uuid
+ * @example
+ * folderOf('0190a6c2-7f3e-7b51-9f0e-1c2d3e4f5a6b') // 'form-builder/0190a6c2-…'
+ */
+export function folderOf(formId: string): string {
+  const id = uuidOf(formId)
+  if (id === undefined) throw corrupt('(malformed)', 'uuid')
+  return `form-builder/${id}`
+}
+
+/**
  * Store one form's files, privately. On any failure, the files stored so far are deleted before
  * the error is rethrown, so a failed submission leaves nothing behind.
  *
  * @example
- * const stored = await storeFiles(place, 4, files)
+ * const stored = await storeFiles(place, form.uuid, files)
  */
 export async function storeFiles(
   place: FilePlace,
-  formId: number,
+  formId: string,
   files: readonly StorableFile[],
 ): Promise<StoredAnswerFile[]> {
+  const folder = folderOf(formId)
   const stored: StoredAnswerFile[] = []
   try {
     for (const file of files) {
-      const result = await file.store(`form-builder/${formId}`, {
+      const result = await file.store(folder, {
         storage: place.storage,
         disk: place.disk,
         id: randomUUID,
@@ -152,16 +171,17 @@ export const MAX_SWEEP_PAGES = 200
  * number of files that could not be deleted (or listed).
  *
  * @example
- * const failed = await sweepForm(place, 3)
+ * const failed = await sweepForm(place, form.uuid)
  */
-export async function sweepForm(place: FilePlace, formId: number): Promise<number> {
+export async function sweepForm(place: FilePlace, formId: string): Promise<number> {
+  const folder = folderOf(formId)
   const disk = diskOf(place)
   let failed = 0
   let cursor: string | undefined
   for (let page = 0; page < MAX_SWEEP_PAGES; page += 1) {
     let listed: Awaited<ReturnType<StorageDisk['list']>>
     try {
-      listed = await disk.list(`form-builder/${formId}/`, cursor === undefined ? {} : { cursor })
+      listed = await disk.list(`${folder}/`, cursor === undefined ? {} : { cursor })
     } catch {
       return failed + 1
     }

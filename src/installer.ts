@@ -1,11 +1,14 @@
 /**
- * `node strut install:form-builder [--tenancy | --no-tenancy]` (RFC-0040 §12): writes the
- * config, the deny-all policy and the migration (each only when missing), then lists the provider
- * and the config. Idempotent and order-independent; uninstall keeps files and tables.
+ * `node strut install:form-builder [--tenancy | --no-tenancy]` (RFC-0040 §12): refuses first when
+ * the app already has a table under one of the package's names (`install/clash.ts`), then writes
+ * the config, the deny-all policy and the migration (each only when missing), the
+ * `FORM_BUILDER_DISK` key in `.env` and `.env.example`, and lists the provider and the config.
+ * Idempotent and order-independent; uninstall keeps files, keys and tables.
  *
  * @module
  */
 import type { DevkitInstallContext, DevkitInstaller } from '@strutvane/framework/devkit'
+import { assertNoTableClash } from './install/clash.ts'
 import {
   CONFIG_PATH,
   CONFIG_SOURCE,
@@ -29,8 +32,10 @@ const CONFIG = { specifier: './form-builder.ts', name: 'formBuilder' }
  */
 export const installer: DevkitInstaller = {
   name: '@strutvane/form-builder',
-  description: 'Form builder: config, policy, migration and provider',
+  description: 'Form builder: config, policy, migration, .env key and provider',
   async install(ctx: DevkitInstallContext): Promise<void> {
+    // First, before anything is staged: a clash refuses the whole install (fail closed).
+    await assertNoTableClash(ctx.projectRoot, [MIGRATION_PATH])
     await writeOnce(ctx, CONFIG_PATH, CONFIG_SOURCE)
     await writeOnce(ctx, POLICY_PATH, POLICY_SOURCE)
     if (await ctx.fs.exists(MIGRATION_PATH))
@@ -44,6 +49,13 @@ export const installer: DevkitInstaller = {
           : 'Tenancy is off: forms are shared by the whole app. If the app has teams, run install:form-builder --tenancy before migrating.',
       )
     }
+    await ctx.env.add('Form builder (@strutvane/form-builder)', [
+      {
+        key: 'FORM_BUILDER_DISK',
+        value: 'local',
+        comment: 'The disk uploaded answers go to (config/filesystems.ts); it must be private',
+      },
+    ])
     await ctx.app.addProvider(PROVIDER)
     await ctx.app.addConfig(CONFIG)
     ctx.log.info('Run `node strut migrate` to create the form builder tables.')
@@ -53,7 +65,7 @@ export const installer: DevkitInstaller = {
     await ctx.app.removeProvider(PROVIDER)
     await ctx.app.removeConfig(CONFIG)
     ctx.log.info(
-      `Kept ${CONFIG_PATH}, ${POLICY_PATH}, the migration and the tables (they hold answers). Remove them yourself if you no longer need them.`,
+      `Kept ${CONFIG_PATH}, ${POLICY_PATH}, the migration, FORM_BUILDER_DISK and the tables (they hold answers). Remove them yourself if you no longer need them.`,
     )
   },
 }

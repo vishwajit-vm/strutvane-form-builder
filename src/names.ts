@@ -57,8 +57,37 @@ export const PUBLIC_KEY: RegExp = /^[A-Za-z0-9_-]{22}$/
 /** A positive integer id as it appears in a URL (no sign, no leading zero, at most 15 digits). */
 export const ID_PATTERN: RegExp = /^[1-9][0-9]{0,14}$/
 
+/**
+ * A public id of a form or a submission: a UUID in canonical lowercase form (the service writes
+ * UUIDv7 from the app's `IdGeneratorToken`, RFC-0040 §3). Any version is accepted on read, so a
+ * row written by another tool still resolves; the shape check alone keeps junk out of queries.
+ *
+ * @example
+ * UUID.test('0190a6c2-7f3e-7b51-9f0e-1c2d3e4f5a6b') // true
+ */
+export const UUID: RegExp = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+/**
+ * Parse a URL uuid segment: the canonical lowercase uuid, or `undefined`.
+ *
+ * @example
+ * uuidOf('0190A6C2-7F3E-7B51-9F0E-1C2D3E4F5A6B') // undefined (uppercase is not canonical)
+ */
+export function uuidOf(text: string): string | undefined {
+  return UUID.test(text) ? text : undefined
+}
+
 /** An option value of a select or multiselect field. */
 export const OPTION_VALUE: RegExp = /^[A-Za-z0-9_.:-]{1,64}$/
+
+/**
+ * The body key a submission may carry with the `version` it was rendered from (RFC-0040 §5). It
+ * starts with `_`, so no field name can take it.
+ *
+ * @example
+ * { email: 'ada@example.com', _version: 3 }
+ */
+export const VERSION_KEY = '_version'
 
 /** The default honeypot field name (config `honeypot`). */
 export const DEFAULT_HONEYPOT = 'website'

@@ -37,8 +37,9 @@ export const FORM_BUILDER_MESSAGES: Readonly<Record<string, string>> = Object.fr
   'form-builder.status.published': 'Published',
   'form-builder.status.closed': 'Closed',
   'form-builder.link.submissions': 'Submissions',
-  'form-builder.mail.subject': 'New answer to “:form”',
-  'form-builder.mail.line': 'Your form “:form” received a new answer (submission :submission).',
+  // No editor text in the subject (RFC-0040 §9): the form's name appears in the body only.
+  'form-builder.mail.subject': 'A form received a new answer',
+  'form-builder.mail.line': 'A new answer arrived. Form: :form. Submission: :submission.',
   'form-builder.mail.hint': 'Open the admin panel to read it. Answers are not sent by mail.',
   'form-builder.submit.thanks': 'Thank you. Your answer was received.',
 })

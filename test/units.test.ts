@@ -1,6 +1,7 @@
 import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vitest'
 import { answerCell, BOM, csvCell, csvLine } from '../src/csv.ts'
+import { diskIsPrivate } from '../src/disks.ts'
 import {
   FormBuilderError,
   issue,
@@ -8,10 +9,25 @@ import {
   isUniqueViolation,
   MAX_ISSUES,
 } from '../src/errors.ts'
-import { checkChange, checkCreate, settingsOf, storedSettings } from '../src/input.ts'
-import { isPublicKey, newPublicKey } from '../src/keys.ts'
-import { idOf } from '../src/names.ts'
-import { notifySubmission } from '../src/notify.ts'
+import { crossOrigin } from '../src/http/public.ts'
+import {
+  ANY_ADDRESS,
+  addressAllowed,
+  checkChange,
+  checkCreate,
+  type InputRules,
+  settingsOf,
+  storedSettings,
+} from '../src/input.ts'
+import { formTablesIn } from '../src/install/clash.ts'
+import { isPublicKey, keyHash, keysMatch, newPublicKey } from '../src/keys.ts'
+import { idOf, uuidOf } from '../src/names.ts'
+import {
+  notifySubmission,
+  SUBMITTED_TYPE,
+  submittedNotification,
+  withinBudget,
+} from '../src/notify.ts'
 import type { Row } from '../src/orm.ts'
 import { keysetPage, MAX_SCAN } from '../src/page.ts'
 import { actorIdOf, formGuard, mayForm } from '../src/policy.ts'
@@ -20,16 +36,29 @@ import {
   countAccepted,
   countAddress,
   countForm,
+  countUploadBytes,
   type Limiter,
-  saltOf,
   takeMail,
 } from '../src/ratelimit.ts'
 import { formBuilderScreens, formsScreen, submissionsScreen } from '../src/screens.ts'
-import { DEFAULT_RATE_LIMIT, resolveSettings } from '../src/settings.ts'
+import {
+  DEFAULT_NOTIFY,
+  DEFAULT_RATE_LIMIT,
+  DEFAULT_VIEW_PERMISSION,
+  resolveSettings,
+} from '../src/settings.ts'
 import { codePoints, hasForbiddenCharacters, plainText } from '../src/text.ts'
-import { contentDisposition, fileKeysOf, filesOf } from '../src/uploads.ts'
+import { contentDisposition, fileKeysOf, filesOf, folderOf } from '../src/uploads.ts'
 
-const limits = { maxFileSize: 10 * 1024 * 1024, honeypot: 'website' }
+const limits: InputRules = {
+  maxFileSize: 10 * 1024 * 1024,
+  honeypot: 'website',
+  notify: ANY_ADDRESS,
+}
+const restricted: InputRules = {
+  ...limits,
+  notify: { restricted: true, allowedDomains: ['example.com'] },
+}
 
 function failure(work: () => unknown): FormBuilderError {
   try {
@@ -45,11 +74,15 @@ describe('resolveSettings', () => {
   it('fills every default', () => {
     expect(resolveSettings(undefined)).toEqual({
       path: '/api/_forms',
+      uiPath: '/form-builder',
+      viewPermission: 'form_builder.view',
       disk: 'local',
       honeypot: 'website',
       retentionDays: null,
       rateLimit: DEFAULT_RATE_LIMIT,
+      notify: DEFAULT_NOTIFY,
       maxFileSize: 10 * 1024 * 1024,
+      maxBytesPerFormPerHour: 500 * 1024 * 1024,
       exportMaxRows: 50_000,
       routes: true,
       screens: true,
@@ -69,18 +102,39 @@ describe('resolveSettings', () => {
           perForm: 5,
           perFormWindowSeconds: 120,
         },
-        uploads: { maxFileSize: '1MB' },
+        uploads: { maxFileSize: '1MB', maxBytesPerFormPerHour: '2GB' },
         export: { maxRows: 10 },
         routes: false,
         screens: false,
+        uiPath: '/admin/forms',
+        permissions: { view: 'forms.view' },
+        notify: {
+          allowedDomains: ['example.com', 'example.com', 'eu.example.org'],
+          anyAddress: false,
+          perTenantPerHour: 5,
+          perAddressPerHour: 2,
+          queue: false,
+        },
       }),
     ).toMatchObject({
       path: '/admin/_forms',
+      uiPath: '/admin/forms',
+      viewPermission: 'forms.view',
       retentionDays: 30,
       maxFileSize: 1024 * 1024,
+      maxBytesPerFormPerHour: 2 * 1024 * 1024 * 1024,
       exportMaxRows: 10,
       routes: false,
+      notify: {
+        allowedDomains: ['example.com', 'eu.example.org'],
+        anyAddress: false,
+        perTenantPerHour: 5,
+        perAddressPerHour: 2,
+        queue: false,
+      },
     })
+    expect(resolveSettings({ notify: { queue: 'redis' } }).notify.queue).toBe('redis')
+    expect(DEFAULT_VIEW_PERMISSION).toBe('form_builder.view')
     expect(
       resolveSettings({ uploads: { maxFileSize: 2048 }, retentionDays: null }).maxFileSize,
     ).toBe(2048)
@@ -102,6 +156,21 @@ describe('resolveSettings', () => {
       [{ uploads: { maxFileSize: '26MB' } }, 'uploads.maxFileSize'],
       [{ uploads: { maxFileSize: 'huge' } }, 'uploads.maxFileSize'],
       [{ uploads: { maxFileSize: true } }, 'uploads.maxFileSize'],
+      [{ uploads: { maxBytesPerFormPerHour: '1KB' } }, 'uploads.maxBytesPerFormPerHour'],
+      [{ uploads: { maxBytesPerFormPerHour: '2TB' } }, 'uploads.maxBytesPerFormPerHour'],
+      [{ rateLimit: { mailsPerHour: 2 } }, 'rateLimit.mailsPerHour'],
+      [{ uiPath: 'forms' }, 'uiPath'],
+      [{ uiPath: '/a/../b' }, 'uiPath'],
+      [{ permissions: { view: 'nodot' } }, 'permissions.view'],
+      [{ permissions: { edit: 'a.b' } }, 'permissions.edit'],
+      [{ notify: { allowedDomains: ['not a domain'] } }, 'notify.allowedDomains'],
+      [{ notify: { allowedDomains: ['*.example.com'] } }, 'notify.allowedDomains'],
+      [{ notify: { allowedDomains: ['Example.com'] } }, 'notify.allowedDomains'],
+      [{ notify: { anyAddress: 'yes' } }, 'notify.anyAddress'],
+      [{ notify: { perTenantPerHour: 0 } }, 'notify.perTenantPerHour'],
+      [{ notify: { queue: '' } }, 'notify.queue'],
+      [{ notify: { queue: true } }, 'notify.queue'],
+      [{ notify: { cc: [] } }, 'notify.cc'],
       [{ export: { maxRows: 1.5 } }, 'export.maxRows'],
       [{ routes: 'yes' }, 'routes'],
     ]
@@ -191,6 +260,7 @@ describe('checkCreate / checkChange', () => {
       settingsOf(
         { notify: ['A@Example.com', 'a@example.com'], successMessage: '  ', retentionDays: 7 },
         issues,
+        ANY_ADDRESS,
       ),
     ).toEqual({
       notify: ['A@example.com', 'a@example.com'],
@@ -201,14 +271,55 @@ describe('checkCreate / checkChange', () => {
     settingsOf(
       { notify: Array.from({ length: 11 }, () => 'a@b.io'), successMessage: 'x'.repeat(501) },
       list as never[],
+      ANY_ADDRESS,
     )
     expect(list.map((item) => item.code)).toEqual(['too_many', 'too_long'])
-    expect(storedSettings('garbage')).toEqual({
-      notify: [],
+    // Stored settings are checked strictly: anything a body could not have set is refused.
+    expect(storedSettings('garbage')).toBeUndefined()
+    expect(storedSettings({ notify: ['nope'] })).toBeUndefined()
+    expect(storedSettings({ notify: ['a@b.io'], extra: 1 })).toBeUndefined()
+    expect(storedSettings(null)).toBeUndefined()
+    expect(storedSettings({ notify: ['a@b.io'], retentionDays: 3 })).toEqual({
+      notify: ['a@b.io'],
       successMessage: null,
-      retentionDays: null,
+      retentionDays: 3,
     })
-    expect(storedSettings(null).notify).toEqual([])
+  })
+
+  it('with teams, takes notify addresses only at an allowed domain or its subdomains', () => {
+    expect(
+      checkCreate(
+        { name: 'x', settings: { notify: ['team@example.com', 'ops@eu.example.com'] } },
+        restricted,
+      ).settings.notify,
+    ).toEqual(['team@example.com', 'ops@eu.example.com'])
+    const error = failure(() =>
+      checkCreate(
+        {
+          name: 'x',
+          settings: {
+            notify: ['a@notexample.com', 'b@example.com.evil.io', 'c@gmail.com', 'ok@example.com'],
+          },
+        },
+        restricted,
+      ),
+    )
+    expect(error.issues.map((item) => `${item.field}:${item.code}`)).toEqual([
+      'settings.notify.0:notify_domain_not_allowed',
+      'settings.notify.1:notify_domain_not_allowed',
+      'settings.notify.2:notify_domain_not_allowed',
+    ])
+    expect(error.issues[0]?.message).not.toContain('example.com')
+    expect(
+      failure(() => checkChange({ settings: { notify: ['x@gmail.com'] } }, restricted)).issues[0]
+        ?.code,
+    ).toBe('notify_domain_not_allowed')
+    const none = { restricted: true, allowedDomains: [] }
+    expect(addressAllowed('a@example.com', none)).toBe(false)
+    expect(addressAllowed('a@example.com', ANY_ADDRESS)).toBe(true)
+    expect(
+      addressAllowed('a@EXAMPLE.com.', { restricted: true, allowedDomains: ['example.com'] }),
+    ).toBe(false)
   })
 })
 
@@ -374,7 +485,12 @@ describe('mayForm', () => {
         registry(() => true),
         'view',
         null,
-        { id: 1, name: 'x', status: 'draft', access: 'public' },
+        {
+          id: '0190a6c2-7f3e-7b51-9f0e-1c2d3e4f5a6b',
+          name: 'x',
+          status: 'draft',
+          access: 'public',
+        },
       ),
     ).toBe(true)
     for (const answer of [false, 'true', 1, {}, undefined])
@@ -399,7 +515,12 @@ describe('mayForm', () => {
   it('asks once per form and ability', async () => {
     const allows = vi.fn(async () => true)
     const guard = formGuard({ allows } as unknown as Parameters<typeof formGuard>[0], null)
-    const form = { id: 1, name: 'x', status: 'draft', access: 'public' }
+    const form = {
+      id: '0190a6c2-7f3e-7b51-9f0e-1c2d3e4f5a6b',
+      name: 'x',
+      status: 'draft',
+      access: 'public',
+    }
     await guard('view', form)
     await guard('view', form)
     await guard('viewSubmissions', form)
@@ -408,23 +529,26 @@ describe('mayForm', () => {
 })
 
 describe('keysetPage', () => {
+  // Ids sort like UUIDv7 strings: a fixed-width, zero-padded number stands in for one.
+  const idOfN = (n: number) => `0190a6c2-0000-7000-8000-${String(n).padStart(12, '0')}`
   const rows = (count: number): Row[] =>
     Array.from({ length: count }, (_, index) => ({
-      id: count - index,
+      uuid: idOfN(count - index),
       save: async () => 0,
       delete: async () => {},
     }))
-  const source = (all: Row[]) => async (before: number | undefined, size: number) =>
-    all.filter((row) => before === undefined || Number(row['id']) < before).slice(0, size)
+  const source = (all: Row[]) => async (before: string | undefined, size: number) =>
+    all.filter((row) => before === undefined || String(row['uuid']) < before).slice(0, size)
+  const n = (row: Row) => Number(String(row['uuid']).slice(-12))
 
   it('pages with a cursor and hasMore', async () => {
     const all = rows(7)
-    const first = await keysetPage(source(all), async (row) => Number(row['id']), 3, undefined)
+    const first = await keysetPage(source(all), async (row) => n(row), 3, undefined)
     expect(first).toEqual({
       data: [7, 6, 5],
-      meta: { page: { size: 3, hasMore: true, nextCursor: '5' } },
+      meta: { page: { size: 3, hasMore: true, nextCursor: idOfN(5) } },
     })
-    const last = await keysetPage(source(all), async (row) => Number(row['id']), 10, 3)
+    const last = await keysetPage(source(all), async (row) => n(row), 10, idOfN(3))
     expect(last).toEqual({ data: [2, 1], meta: { page: { size: 10, hasMore: false } } })
   })
 
@@ -432,14 +556,14 @@ describe('keysetPage', () => {
     const all = rows(250)
     const even = await keysetPage(
       source(all),
-      async (row) => (Number(row['id']) % 2 === 0 ? Number(row['id']) : undefined),
+      async (row) => (n(row) % 2 === 0 ? n(row) : undefined),
       5,
       undefined,
     )
     expect(even.data).toEqual([250, 248, 246, 244, 242])
     const tail = await keysetPage(
       source(rows(4)),
-      async (row) => (Number(row['id']) === 4 ? 4 : undefined),
+      async (row) => (n(row) === 4 ? 4 : undefined),
       1,
       undefined,
     )
@@ -450,7 +574,24 @@ describe('keysetPage', () => {
     const all = rows(MAX_SCAN + 50)
     const page = await keysetPage(source(all), async () => undefined, 5, undefined)
     expect(page.data).toEqual([])
-    expect(page.meta.page).toEqual({ size: 5, hasMore: true, nextCursor: String(51) })
+    expect(page.meta.page).toEqual({ size: 5, hasMore: true, nextCursor: idOfN(51) })
+  })
+})
+
+describe('ids and keys', () => {
+  it('reads only canonical lowercase uuids', () => {
+    const id = '0190a6c2-7f3e-7b51-9f0e-1c2d3e4f5a6b'
+    expect(uuidOf(id)).toBe(id)
+    for (const bad of [id.toUpperCase(), `${id} `, '1', '', `{${id}}`, id.replaceAll('-', '')])
+      expect(uuidOf(bad)).toBeUndefined()
+  })
+
+  it('stores link keys as a hex hash and compares them in constant time', () => {
+    const key = newPublicKey()
+    expect(keyHash(key)).toMatch(/^[0-9a-f]{64}$/)
+    expect(keysMatch(key, key)).toBe(true)
+    expect(keysMatch(key, `${key.slice(0, 21)}x`)).toBe(false)
+    expect(keysMatch(key, '')).toBe(false)
   })
 })
 
@@ -471,14 +612,14 @@ describe('rate limits', () => {
       },
     }
   }
-  const salt = saltOf('derived-secret')
+  const salt = Buffer.alloc(32, 7)
   const limits = {
     perAddress: 2,
     perAddressWindowSeconds: 60,
     perAddressAllForms: 3,
+    perAddressAllFormsWindowSeconds: 600,
     perForm: 2,
     perFormWindowSeconds: 60,
-    mailsPerHour: 2,
   }
 
   it('counts an address on any link, without the link in the key', async () => {
@@ -501,19 +642,71 @@ describe('rate limits', () => {
       code: 'form_builder_rate_limited',
     })
     await countForm(limiter, limits, salt, '198.51.100.7', ':2')
-    await countAccepted(limiter, limits, salt, ':1')
-    await countAccepted(limiter, limits, salt, ':1')
-    await expect(countAccepted(limiter, limits, salt, ':1')).rejects.toMatchObject({
+    const spent = vi.fn()
+    await countAccepted(limiter, limits, salt, ':1', spent)
+    await countAccepted(limiter, limits, salt, ':1', spent)
+    for (let n = 0; n < 3; n += 1)
+      await expect(countAccepted(limiter, limits, salt, ':1', spent)).rejects.toMatchObject({
+        code: 'form_builder_rate_limited',
+      })
+    // Reported once per window, not once per refusal.
+    expect(spent).toHaveBeenCalledTimes(1)
+  })
+
+  it('keys counters with the secret, so another key gives other buckets', async () => {
+    const a = memoryLimiter()
+    const b = memoryLimiter()
+    await countAddress(a, limits, salt, '198.51.100.7')
+    await countAddress(b, limits, Buffer.alloc(32, 8), '198.51.100.7')
+    expect(a.keys[0]).not.toBe(b.keys[0])
+    expect(a.keys[0]).toMatch(/^form-builder:a:[A-Za-z0-9_-]{43}$/)
+  })
+
+  it('budgets upload bytes per form and hour', async () => {
+    const limiter = memoryLimiter()
+    const counted: number[] = []
+    const byAmount: Limiter = {
+      async hit(key, decay, amount = 1) {
+        counted.push(amount)
+        return limiter.hit(key, decay, amount)
+      },
+      availableIn: limiter.availableIn,
+    }
+    // The memory limiter counts hits; this one counts bytes.
+    let total = 0
+    const bytes: Limiter = {
+      async hit(_key, _decay, amount = 1) {
+        total += amount
+        return total
+      },
+      availableIn: async () => 10,
+    }
+    await countUploadBytes(byAmount, 100, salt, ':1', 0)
+    expect(counted).toEqual([])
+    await countUploadBytes(bytes, 100, salt, ':1', 60)
+    await countUploadBytes(bytes, 100, salt, ':1', 40)
+    await expect(countUploadBytes(bytes, 100, salt, ':1', 1)).rejects.toMatchObject({
       code: 'form_builder_rate_limited',
     })
   })
 
-  it('budgets mail per owner', async () => {
+  it('budgets mail per team and per inbox, counting both every time', async () => {
     const limiter = memoryLimiter()
-    expect(await takeMail(limiter, limits, salt, 'a')).toBe(true)
-    expect(await takeMail(limiter, limits, salt, 'a')).toBe(true)
-    expect(await takeMail(limiter, limits, salt, 'a')).toBe(false)
-    expect(await takeMail(limiter, limits, salt, 'b')).toBe(true)
+    const notify = { ...DEFAULT_NOTIFY, perTenantPerHour: 3, perAddressPerHour: 2 }
+    expect(await takeMail(limiter, notify, salt, 'a', 'x@example.com')).toBe(true)
+    expect(await takeMail(limiter, notify, salt, 'a', 'X@example.com')).toBe(true)
+    expect(await takeMail(limiter, notify, salt, 'a', 'x@example.com')).toBe(false)
+    expect(await takeMail(limiter, notify, salt, 'a', 'y@example.com')).toBe(false)
+    expect(await takeMail(limiter, notify, salt, 'b', 'z@example.com')).toBe(true)
+    // Another team's spent budget for an inbox is not this team's.
+    expect(await takeMail(limiter, notify, salt, 'b', 'x@example.com')).toBe(true)
+    // The app-wide backstop: one inbox mailed through many teams.
+    const backstop = memoryLimiter()
+    const one = { ...notify, perTenantPerHour: 100, perAddressPerHour: 1 }
+    for (let n = 0; n < 10; n += 1)
+      expect(await takeMail(backstop, one, salt, `team-${n}`, 'shared@example.com')).toBe(true)
+    expect(await takeMail(backstop, one, salt, 'team-10', 'shared@example.com')).toBe(false)
+    expect(limiter.keys.some((key) => key.includes('example.com'))).toBe(false)
   })
 
   it('groups IPv6 by /64 and maps IPv4-mapped addresses to IPv4', () => {
@@ -530,7 +723,6 @@ describe('rate limits', () => {
     expect(addressBucket('64:ff9b::198.51.100.7')).toBe('64:ff9b:0:0::/64')
     expect(addressBucket('unknown')).toBe('unknown')
     expect(addressBucket('not:an:ip')).toBe('not:an:ip')
-    expect(saltOf('a')).not.toBe(saltOf('b'))
   })
 
   it('never throws on any address, and buckets every address of one /64 together', () => {
@@ -552,19 +744,32 @@ describe('rate limits', () => {
 
 describe('screens', () => {
   it('describes both screens with catalog keys and the API paths', () => {
-    expect(formsScreen('/api/_forms').list.endpoint).toBe('/api/_forms')
-    expect(submissionsScreen('/x/_f').detail?.endpoint).toBe('/x/_f/submissions/{id}')
-    const json = JSON.stringify([formsScreen('/api/_forms'), submissionsScreen('/api/_forms')])
+    expect(formsScreen('/api/_forms', '/form-builder').list.endpoint).toBe('/api/_forms')
+    expect(submissionsScreen('/x/_f', '/f').detail?.endpoint).toBe('/x/_f/submissions/{id}')
+    const json = JSON.stringify([
+      formsScreen('/api/_forms', '/form-builder'),
+      submissionsScreen('/api/_forms', '/form-builder'),
+    ])
     for (const label of json.matchAll(/"label":\{"key":"([^"]+)"\}/g))
       expect(label[1]).toMatch(/^form-builder\./)
   })
 
   it('registers both, visible only on viewAny', async () => {
     const allows = vi.fn(async () => true)
-    const registrations = formBuilderScreens('/api/_forms', () => ({ allows }) as never, true)
+    const options = {
+      path: '/api/_forms',
+      uiPath: '/form-builder',
+      permission: 'form_builder.view',
+      tenancy: true,
+    } as const
+    const registrations = formBuilderScreens(options, () => ({ allows }) as never)
     expect(registrations.map((item) => [item.audience, item.permission])).toEqual([
-      ['tenant', 'form-builder.manage'],
-      ['tenant', 'form-builder.manage'],
+      ['tenant', 'form_builder.view'],
+      ['tenant', 'form_builder.view'],
+    ])
+    expect(registrations.map((item) => item.screen.path)).toEqual([
+      '/form-builder',
+      '/form-builder/submissions',
     ])
     const visible = registrations[0]?.visible
     expect(
@@ -575,33 +780,125 @@ describe('screens', () => {
       } as never),
     ).toBe(true)
     expect(allows).toHaveBeenCalledWith({ name: 'FormBuilder' }, 'viewAny', null)
-    expect(formBuilderScreens('/api/_forms', () => ({ allows }) as never, false)[0]?.audience).toBe(
-      'any',
+    const own = formBuilderScreens(
+      { ...options, uiPath: '/admin/forms', permission: 'crm.forms', tenancy: false },
+      () => ({ allows }) as never,
     )
+    expect(own[0]).toMatchObject({ audience: 'any', permission: 'crm.forms' })
+    expect(own[1]?.screen.path).toBe('/admin/forms/submissions')
   })
 })
 
 describe('notifySubmission', () => {
-  it('sends one mail per address and counts failures without throwing', async () => {
-    const routes: unknown[] = []
-    const manager = {
-      route: (channel: string, address: string) => ({ channel, address }),
-      sendNow: async (notifiable: { address: string }) => {
-        routes.push(notifiable)
-        if (notifiable.address === 'bad@example.com') throw new Error('smtp down')
-        return {}
-      },
+  const data = { form: 'Contact', submission: '0190a6c2-7f3e-7b51-9f0e-1c2d3e4f5a6b' }
+  const manager = (calls: unknown[]) => ({
+    route: (channel: string, address: string) => ({ channel, address }),
+    send: async (notifiable: { address: string }) => {
+      calls.push(['send', notifiable.address])
+      if (notifiable.address === 'bad@example.com') throw new Error('queue down')
+    },
+    sendNow: async (notifiable: { address: string }) => {
+      calls.push(['now', notifiable.address])
+      if (notifiable.address === 'bad@example.com') throw new Error('smtp down')
+      return {}
+    },
+  })
+
+  it('sends one mail per address, queued or now, and counts failures without throwing', async () => {
+    const notification = submittedNotification('default')
+    for (const queued of [true, false]) {
+      const calls: unknown[] = []
+      const failed = await notifySubmission(
+        manager(calls) as never,
+        notification,
+        ['a@example.com', 'bad@example.com'],
+        data,
+        queued,
+      )
+      expect(failed).toBe(1)
+      expect(calls).toEqual([
+        [queued ? 'send' : 'now', 'a@example.com'],
+        [queued ? 'send' : 'now', 'bad@example.com'],
+      ])
     }
-    const failed = await notifySubmission(
-      manager as never,
-      ['a@example.com', 'bad@example.com'],
-      'Contact',
-      3,
+  })
+
+  it('builds one class per delivery setting, with a catalog subject and no answers', () => {
+    expect(submittedNotification('default')).toBe(submittedNotification('default'))
+    expect(submittedNotification(false)).not.toBe(submittedNotification('default'))
+    expect(submittedNotification(false).queue).toBe(false)
+    expect(submittedNotification('default').queue).toEqual({})
+    expect(submittedNotification('redis').queue).toEqual({ connection: 'redis' })
+    expect(submittedNotification('default').type).toBe(SUBMITTED_TYPE)
+  })
+
+  it('gives up waiting after the budget, and passes a result through', async () => {
+    expect(await withinBudget(async () => 7, 1000)).toBe(7)
+    expect(await withinBudget(() => new Promise(() => {}), 5)).toBe('timeout')
+  })
+})
+
+describe('diskIsPrivate', () => {
+  const storage = {} as never
+  const facts = (disks: Record<string, unknown>) => ({
+    basePath: process.cwd(),
+    filesystems: { disks },
+  })
+
+  it('takes only declared local or memory disks with no url, not public and not served', () => {
+    expect(
+      diskIsPrivate(storage, 'local', { basePath: process.cwd(), filesystems: undefined }),
+    ).toBe(true)
+    expect(diskIsPrivate(storage, 'mem', facts({ mem: { driver: 'memory' } }))).toBe(true)
+    expect(diskIsPrivate(storage, 'cloud', facts({ cloud: { driver: 's3' } }))).toBe(false)
+    expect(diskIsPrivate(storage, 'gone', facts({}))).toBe(false)
+    expect(diskIsPrivate(storage, 'toString', facts({}))).toBe(false)
+    expect(
+      diskIsPrivate(storage, 'x', facts({ x: { driver: 'local', root: 'public/files' } })),
+    ).toBe(false)
+  })
+
+  it('asks the storage manager first when it can say', () => {
+    const says = (answer: unknown) => ({ isPrivate: () => answer }) as never
+    expect(diskIsPrivate(says(true), 'any', facts({}))).toBe(true)
+    expect(diskIsPrivate(says('yes'), 'local', facts({ local: { driver: 'local' } }))).toBe(false)
+  })
+})
+
+describe('folders, origins and clash patterns', () => {
+  it('names a form folder only from a canonical uuid', () => {
+    const id = '0190a6c2-7f3e-7b51-9f0e-1c2d3e4f5a6b'
+    expect(folderOf(id)).toBe(`form-builder/${id}`)
+    for (const bad of ['', 'null', 'undefined', '..', `${id}/..`, id.toUpperCase()])
+      expect(() => folderOf(bad), bad).toThrow(
+        expect.objectContaining({ code: 'form_builder_unavailable' }),
+      )
+  })
+
+  it('trusts the request’s own origin and APP_URL’s, nothing else', () => {
+    const ctx = (headers: Record<string, string>, secure = false) =>
+      ({
+        request: new Request('http://internal:3000/x', { headers }),
+        url: new URL('http://internal:3000/x'),
+        state: { secure },
+      }) as never
+    const app = ['https://forms.example.com']
+    expect(crossOrigin(ctx({ host: 'internal:3000', origin: 'http://internal:3000' }))).toBe(false)
+    expect(crossOrigin(ctx({ host: 'internal:3000', origin: 'https://forms.example.com' }))).toBe(
+      true,
     )
-    expect(failed).toBe(1)
-    expect(routes).toEqual([
-      { channel: 'mail', address: 'a@example.com' },
-      { channel: 'mail', address: 'bad@example.com' },
+    expect(
+      crossOrigin(ctx({ host: 'internal:3000', origin: 'https://forms.example.com' }), app),
+    ).toBe(false)
+    expect(crossOrigin(ctx({ origin: 'https://forms.example.com.evil.io' }), app)).toBe(true)
+    expect(crossOrigin(ctx({ origin: 'null' }), app)).toBe(true)
+    expect(crossOrigin(ctx({ 'sec-fetch-site': 'cross-site' }), app)).toBe(true)
+    expect(crossOrigin(ctx({}), app)).toBe(false)
+  })
+
+  it('finds createTable calls too', () => {
+    expect(formTablesIn("schema.createTable('form_builder_submissions', () => {})")).toEqual([
+      'form_builder_submissions',
     ])
   })
 })

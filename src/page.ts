@@ -1,7 +1,7 @@
 /**
  * Keyset paging with a per-row check (RFC-0040 §6.1).
  *
- * Rows are read newest first by id, and each one passes a check (the policy's `view`) **before** it
+ * Rows are read newest first by uuid (UUIDv7 sorts by time), and each one passes a check (the policy's `view`) **before** it
  * counts towards the page, so a page, its `hasMore` and its cursor only reflect rows the reader may
  * see: a hidden row never shows up as a short page or a cursor that skips. The scan is bounded
  * ({@link MAX_SCAN}): a reader who may see few rows gets a page with a cursor to continue, never a
@@ -16,7 +16,7 @@ export const DEFAULT_PAGE_SIZE = 25
 export const MAX_PAGE_SIZE = 100
 
 /** The most rows one request reads while filtering. */
-export const MAX_SCAN = 1000
+export const MAX_SCAN = 500
 
 const BATCH = 100
 
@@ -24,7 +24,7 @@ const BATCH = 100
  * One page, in the framework's `ListResult` shape.
  *
  * @example
- * const page: Page<{ id: number }> = { data: [], meta: { page: { size: 25, hasMore: false } } }
+ * const page: Page<{ id: string }> = { data: [], meta: { page: { size: 25, hasMore: false } } }
  */
 export interface Page<T> {
   readonly data: readonly T[]
@@ -46,20 +46,20 @@ export interface Page<T> {
  * await keysetPage((before, size) => query(before, size), async (row) => viewOf(row), 25, undefined)
  */
 export async function keysetPage<T>(
-  fetch: (before: number | undefined, size: number) => Promise<readonly Row[]>,
+  fetch: (before: string | undefined, size: number) => Promise<readonly Row[]>,
   keep: (row: Row) => Promise<T | undefined>,
   limit: number,
-  cursor: number | undefined,
+  cursor: string | undefined,
 ): Promise<Page<T>> {
   // One kept row past the page says whether there is more; its own check already ran, so a
   // hidden row never turns `hasMore` on.
-  const kept: { readonly id: number; readonly value: T }[] = []
+  const kept: { readonly id: string; readonly value: T }[] = []
   let before = cursor
   let scanned = 0
   for (;;) {
     const batch = await fetch(before, BATCH)
     for (const row of batch) {
-      const id = Number(row['id'])
+      const id = String(row['uuid'])
       before = id
       scanned += 1
       const value = await keep(row)
@@ -70,7 +70,7 @@ export async function keysetPage<T>(
           kept.slice(0, limit).map((item) => item.value),
           limit,
           true,
-          last === undefined ? undefined : String(last.id),
+          last === undefined ? undefined : last.id,
         )
       }
       if (scanned >= MAX_SCAN)
@@ -78,7 +78,7 @@ export async function keysetPage<T>(
           kept.map((item) => item.value),
           limit,
           true,
-          String(id),
+          id,
         )
     }
     if (batch.length < BATCH)

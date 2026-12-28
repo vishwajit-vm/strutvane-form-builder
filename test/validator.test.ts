@@ -132,7 +132,7 @@ describe('compileForm', () => {
     expect(codes(null)).toEqual({ '': 'invalid_type' })
     expect(codes([])).toEqual({ '': 'invalid_type' })
     expect(codes({ ...minimal, role: 'admin' })).toEqual({ role: 'unknown_key' })
-    expect(codes({})).toEqual({ name: 'required', agree: 'must_accept' })
+    expect(codes({})).toEqual({ name: 'required', agree: 'required' })
     expect(codes({ ...minimal, name: '   ' })).toEqual({ name: 'required' })
   })
 
@@ -163,13 +163,13 @@ describe('compileForm', () => {
   })
 
   it('checks numbers', () => {
-    expect(codes({ ...minimal, age: 'x' })).toEqual({ age: 'invalid_number' })
-    expect(codes({ ...minimal, age: '1e3' })).toEqual({ age: 'invalid_number' })
+    expect(codes({ ...minimal, age: 'x' })).toEqual({ age: 'invalid_type' })
+    expect(codes({ ...minimal, age: '1e3' })).toEqual({ age: 'invalid_type' })
     expect(codes({ ...minimal, age: 1.5 })).toEqual({ age: 'not_integer' })
-    expect(codes({ ...minimal, age: 151 })).toEqual({ age: 'out_of_range' })
-    expect(codes({ ...minimal, score: Number.NaN })).toEqual({ score: 'invalid_number' })
-    expect(codes({ ...minimal, score: 1e16 })).toEqual({ score: 'invalid_number' })
-    expect(codes({ ...minimal, score: true })).toEqual({ score: 'invalid_number' })
+    expect(codes({ ...minimal, age: 151 })).toEqual({ age: 'too_big' })
+    expect(codes({ ...minimal, score: Number.NaN })).toEqual({ score: 'invalid_type' })
+    expect(codes({ ...minimal, score: 1e16 })).toEqual({ score: 'invalid_type' })
+    expect(codes({ ...minimal, score: true })).toEqual({ score: 'invalid_type' })
     expect(validator.check({ ...minimal, score: '' })).toMatchObject({
       ok: true,
       value: { score: null },
@@ -192,20 +192,20 @@ describe('compileForm', () => {
   })
 
   it('checks select and multiselect', () => {
-    expect(codes({ ...minimal, topic: 'c' })).toEqual({ topic: 'not_an_option' })
+    expect(codes({ ...minimal, topic: 'c' })).toEqual({ topic: 'not_in_list' })
     expect(codes({ ...minimal, topic: ['a'] })).toEqual({ topic: 'invalid_type' })
-    expect(codes({ ...minimal, tags: ['x'] })).toEqual({ tags: 'too_few' })
-    expect(codes({ ...minimal, tags: ['x', 'y', 'z'] })).toEqual({ tags: 'too_many' })
+    expect(codes({ ...minimal, tags: ['x'] })).toEqual({ tags: 'too_small' })
+    expect(codes({ ...minimal, tags: ['x', 'y', 'z'] })).toEqual({ tags: 'too_big' })
     expect(codes({ ...minimal, tags: ['x', 'x'] })).toEqual({ tags: 'invalid_type' })
-    expect(codes({ ...minimal, tags: ['x', 'q'] })).toEqual({ tags: 'not_an_option' })
+    expect(codes({ ...minimal, tags: ['x', 'q'] })).toEqual({ tags: 'not_in_list' })
     expect(codes({ ...minimal, tags: [1, 2] })).toEqual({ tags: 'invalid_type' })
-    expect(codes({ ...minimal, tags: ['x', 'y', 'z', 'x'] })).toEqual({ tags: 'too_many' })
+    expect(codes({ ...minimal, tags: ['x', 'y', 'z', 'x'] })).toEqual({ tags: 'too_big' })
     expect(validator.check({ ...minimal, tags: 'x' })).toMatchObject({ ok: false })
   })
 
   it('checks checkboxes', () => {
-    expect(codes({ ...minimal, agree: false })).toEqual({ agree: 'must_accept' })
-    expect(codes({ ...minimal, agree: 'off' })).toEqual({ agree: 'must_accept' })
+    expect(codes({ ...minimal, agree: false })).toEqual({ agree: 'required' })
+    expect(codes({ ...minimal, agree: 'off' })).toEqual({ agree: 'required' })
     expect(codes({ ...minimal, news: 'maybe' })).toEqual({ news: 'invalid_type' })
     expect(validator.check({ ...minimal, news: true })).toMatchObject({
       ok: true,
@@ -214,8 +214,8 @@ describe('compileForm', () => {
   })
 
   it('checks dates', () => {
-    expect(codes({ ...minimal, day: '2025-12-31' })).toEqual({ day: 'date_too_early' })
-    expect(codes({ ...minimal, day: '2027-01-01' })).toEqual({ day: 'date_too_late' })
+    expect(codes({ ...minimal, day: '2025-12-31' })).toEqual({ day: 'too_small' })
+    expect(codes({ ...minimal, day: '2027-01-01' })).toEqual({ day: 'too_big' })
     expect(codes({ ...minimal, day: '2026-02-30' })).toEqual({ day: 'invalid_date' })
   })
 
@@ -226,10 +226,10 @@ describe('compileForm', () => {
       'cv.0': 'file_type_not_allowed',
     })
     expect(codes({ ...minimal, cv: [file({ detectedMime: 'image/svg+xml' })] })).toEqual({
-      'cv.0': 'active_content',
+      'cv.0': 'file_type_not_allowed',
     })
     expect(codes({ ...minimal, cv: [file({ detectedMime: 'text/html' })] })).toEqual({
-      'cv.0': 'active_content',
+      'cv.0': 'file_type_not_allowed',
     })
     expect(codes({ ...minimal, cv: [file(), file(), file()] })).toEqual({ cv: 'too_many_files' })
     expect(codes({ ...minimal, cv: ['cv.pdf'] })).toEqual({ cv: 'invalid_type' })

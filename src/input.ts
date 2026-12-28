@@ -86,6 +86,51 @@ export interface FormChange {
   readonly settings?: FormSettings
 }
 
+/**
+ * Who a form's `notify` may name (RFC-0040 §9). `restricted` in a tenancy app unless the app set
+ * `notify.anyAddress: true`: tenant editors are not trusted with outbound mail from the app's
+ * domain, so an address must belong to one of `allowedDomains`.
+ *
+ * @example
+ * const rules: NotifyRules = { restricted: true, allowedDomains: ['example.com'] }
+ */
+export interface NotifyRules {
+  readonly restricted: boolean
+  readonly allowedDomains: readonly string[]
+}
+
+/** No restriction (no tenancy, or `anyAddress`). */
+export const ANY_ADDRESS: NotifyRules = Object.freeze({
+  restricted: false,
+  allowedDomains: Object.freeze([]),
+})
+
+/**
+ * What create and change bodies are checked against: the definition limits and the notify rules.
+ *
+ * @example
+ * const rules: InputRules = { maxFileSize: 10 * 1024 * 1024, honeypot: 'website', notify: ANY_ADDRESS }
+ */
+export interface InputRules extends DefinitionLimits {
+  readonly notify: NotifyRules
+}
+
+/**
+ * May a submission mail go to `address` (already normalised: the domain lowercased)? A domain
+ * matches itself and its subdomains (`example.com` allows `team@example.com` and
+ * `ops@eu.example.com`, never `team@notexample.com`).
+ *
+ * @example
+ * addressAllowed('team@eu.example.com', { restricted: true, allowedDomains: ['example.com'] }) // true
+ */
+export function addressAllowed(address: string, rules: NotifyRules): boolean {
+  if (!rules.restricted) return true
+  const domain = address.slice(address.lastIndexOf('@') + 1)
+  return rules.allowedDomains.some(
+    (allowed) => domain === allowed || domain.endsWith(`.${allowed}`),
+  )
+}
+
 const CREATE_KEYS = ['name', 'access', 'fields', 'settings'] as const
 const CHANGE_KEYS = ['name', 'access', 'status', 'fields', 'settings'] as const
 const SETTINGS_KEYS = ['notify', 'successMessage', 'retentionDays'] as const
@@ -98,7 +143,7 @@ const SETTINGS_KEYS = ['notify', 'successMessage', 'retentionDays'] as const
  * @example
  * checkCreate({ name: 'Contact', access: 'public', fields: [] }, limits)
  */
-export function checkCreate(input: unknown, limits: DefinitionLimits): FormCreate {
+export function checkCreate(input: unknown, limits: InputRules): FormCreate {
   const issues: ValidationIssue[] = []
   const body = object(input, CREATE_KEYS, issues)
   const name = nameOf(body['name'], issues, true)
@@ -108,7 +153,9 @@ export function checkCreate(input: unknown, limits: DefinitionLimits): FormCreat
       ? Object.freeze({ fields: Object.freeze([]) })
       : readDefinition({ fields: body['fields'] }, limits, issues)
   const settings =
-    body['settings'] === undefined ? DEFAULT_FORM_SETTINGS : settingsOf(body['settings'], issues)
+    body['settings'] === undefined
+      ? DEFAULT_FORM_SETTINGS
+      : settingsOf(body['settings'], issues, limits.notify)
   if (issues.length > 0 || name === undefined || draft === undefined || settings === undefined)
     throw invalid(issues)
   return Object.freeze({ name, access, draft, settings })
@@ -121,7 +168,7 @@ export function checkCreate(input: unknown, limits: DefinitionLimits): FormCreat
  * @example
  * checkChange({ status: 'closed' }, limits)
  */
-export function checkChange(input: unknown, limits: DefinitionLimits): FormChange {
+export function checkChange(input: unknown, limits: InputRules): FormChange {
   const issues: ValidationIssue[] = []
   const body = object(input, CHANGE_KEYS, issues)
   if (issues.length === 0 && Object.keys(body).length === 0)
@@ -135,7 +182,8 @@ export function checkChange(input: unknown, limits: DefinitionLimits): FormChang
     body['fields'] === undefined
       ? undefined
       : readDefinition({ fields: body['fields'] }, limits, issues)
-  const settings = body['settings'] === undefined ? undefined : settingsOf(body['settings'], issues)
+  const settings =
+    body['settings'] === undefined ? undefined : settingsOf(body['settings'], issues, limits.notify)
   if (issues.length > 0) throw invalid(issues)
   return Object.freeze({
     ...(name === undefined ? {} : { name }),
@@ -147,12 +195,17 @@ export function checkChange(input: unknown, limits: DefinitionLimits): FormChang
 }
 
 /**
- * Check per-form settings, collecting issues.
+ * Check per-form settings, collecting issues. Each `notify` address must pass `notify` (an
+ * address outside the allowed domains is `notify_domain_not_allowed`).
  *
  * @example
- * settingsOf({ notify: ['team@example.com'] }, issues)
+ * settingsOf({ notify: ['team@example.com'] }, issues, ANY_ADDRESS)
  */
-export function settingsOf(raw: unknown, issues: ValidationIssue[]): FormSettings | undefined {
+export function settingsOf(
+  raw: unknown,
+  issues: ValidationIssue[],
+  rules: NotifyRules,
+): FormSettings | undefined {
   const before = issues.length
   const input = object(raw, SETTINGS_KEYS, issues, ['settings'])
   const notify: string[] = []
@@ -165,6 +218,10 @@ export function settingsOf(raw: unknown, issues: ValidationIssue[]): FormSetting
         const email = typeof item === 'string' ? normaliseEmail(item.trim()) : undefined
         if (email === undefined)
           issues.push(issue(['settings', 'notify', index], 'invalid_email', {}, 'notify'))
+        else if (!addressAllowed(email, rules))
+          issues.push(
+            issue(['settings', 'notify', index], 'notify_domain_not_allowed', {}, 'notify'),
+          )
         else if (!notify.includes(email)) notify.push(email)
       })
   }
@@ -206,15 +263,17 @@ export function settingsOf(raw: unknown, issues: ValidationIssue[]): FormSetting
 }
 
 /**
- * Read stored settings (a row's JSON) leniently: anything malformed falls back to the default, so a
- * hand-edited row never breaks a request; checked writes are the only way in.
+ * Read stored settings (a row's JSON) through the same check as a write (RFC-0040 §3), or
+ * `undefined` when they no longer pass: the caller answers `503 form_builder_unavailable` and logs
+ * the form's uuid. The allowlist is not applied here: an address a later config change no longer
+ * allows is skipped when mail is sent, never a reason to break the form.
  *
  * @example
- * storedSettings({ notify: ['a@example.com'] }).notify // ['a@example.com']
+ * storedSettings({ notify: ['a@example.com'] })?.notify // ['a@example.com']
  */
-export function storedSettings(raw: unknown): FormSettings {
+export function storedSettings(raw: unknown): FormSettings | undefined {
   const issues: ValidationIssue[] = []
-  return settingsOf(raw ?? {}, issues) ?? DEFAULT_FORM_SETTINGS
+  return settingsOf(raw, issues, ANY_ADDRESS)
 }
 
 function nameOf(raw: unknown, issues: ValidationIssue[], required: boolean): string | undefined {

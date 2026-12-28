@@ -13,16 +13,31 @@
  *    validator, so a flood of junk can't use up a form's budget and lock real visitors out.
  *
  * Addresses are grouped by {@link addressBucket} (an IPv6 address by its /64, which one client
- * usually holds whole) and never stored: keys are `sha256(salt, …)` with a salt derived from the
- * app key, so cache entries can't be turned back into addresses, and they expire with the window.
+ * usually holds whole) and never stored: keys are `HMAC-SHA256(key, …)` with a key the app's
+ * keyring derives for this purpose only (`form-builder.rate-limit`), so cache entries can't be
+ * turned back into addresses, every process sharing the cache counts the same bucket, and the
+ * entries expire with the window. There is no fallback key: without the keyring the provider
+ * refuses to boot (RFC-0040 §6.3).
+ *
+ * The same counters budget what a form costs: accepted upload bytes per form per hour
+ * ({@link countUploadBytes}) and submission mails per team and per address ({@link takeMail}).
  *
  * @module
  */
-import { createHash } from 'node:crypto'
+import { createHmac } from 'node:crypto'
 import { isIPv4, isIPv6 } from 'node:net'
 import type { RateLimiter } from '@strutvane/framework'
 import { FormBuilderError } from './errors.ts'
-import type { RateLimitSettings } from './settings.ts'
+import type { NotifySettings, RateLimitSettings } from './settings.ts'
+
+/**
+ * The secret the counter keys are made with: 32 bytes the keyring derives for
+ * `form-builder.rate-limit`.
+ *
+ * @example
+ * const secret: CounterKey = keyring.derive('form-builder.rate-limit')
+ */
+export type CounterKey = Buffer
 
 /**
  * The limiter this module needs (the framework's `RateLimiter` satisfies it).
@@ -32,24 +47,24 @@ import type { RateLimitSettings } from './settings.ts'
  */
 export type Limiter = Pick<RateLimiter, 'hit' | 'availableIn'>
 
-/** The window of the mail budget. */
-const MAIL_WINDOW_SECONDS = 3600
+/** The window of the mail and upload budgets. */
+const HOUR_SECONDS = 3600
 
 /**
  * Count one attempt from `address` on any link, and refuse over `perAddressAllForms`.
  *
  * @throws FormBuilderError `form_builder_rate_limited` with `retryAfter`
  * @example
- * await countAddress(limiter, settings.rateLimit, salt, ctx.ip)
+ * await countAddress(limiter, settings.rateLimit, secret, ctx.ip)
  */
 export async function countAddress(
   limiter: Limiter,
   limits: RateLimitSettings,
-  salt: string,
+  secret: CounterKey,
   address: string,
 ): Promise<void> {
-  const key = `form-builder:a:${digest(salt, addressBucket(address))}`
-  if ((await limiter.hit(key, limits.perAddressWindowSeconds)) > limits.perAddressAllForms)
+  const key = `form-builder:a:${digest(secret, `a\u0000${addressBucket(address)}`)}`
+  if ((await limiter.hit(key, limits.perAddressAllFormsWindowSeconds)) > limits.perAddressAllForms)
     throw await limited(limiter, key)
 }
 
@@ -59,53 +74,98 @@ export async function countAddress(
  *
  * @throws FormBuilderError `form_builder_rate_limited` with `retryAfter`
  * @example
- * await countForm(limiter, settings.rateLimit, salt, ctx.ip, 'tenant:3')
+ * await countForm(limiter, settings.rateLimit, secret, ctx.ip, 'tenant:3')
  */
 export async function countForm(
   limiter: Limiter,
   limits: RateLimitSettings,
-  salt: string,
+  secret: CounterKey,
   address: string,
   formRef: string,
 ): Promise<void> {
-  const key = `form-builder:af:${digest(salt, `${formRef}\u0000${addressBucket(address)}`)}`
+  const key = `form-builder:af:${digest(secret, `af\u0000${formRef}\u0000${addressBucket(address)}`)}`
   if ((await limiter.hit(key, limits.perAddressWindowSeconds)) > limits.perAddress)
     throw await limited(limiter, key)
 }
 
 /**
- * Count one accepted submission on the form `formRef`, and refuse over `perForm`.
+ * Count one accepted submission on the form `formRef`, and refuse over `perForm`. `onSpent` is
+ * called once per window, on the first refusal.
  *
  * @throws FormBuilderError `form_builder_rate_limited` with `retryAfter`
  * @example
- * await countAccepted(limiter, settings.rateLimit, salt, 'tenant:3')
+ * await countAccepted(limiter, settings.rateLimit, secret, 'tenant:3')
  */
 export async function countAccepted(
   limiter: Limiter,
   limits: RateLimitSettings,
-  salt: string,
+  secret: CounterKey,
   formRef: string,
+  onSpent?: () => void,
 ): Promise<void> {
-  const key = `form-builder:f:${digest(salt, formRef)}`
-  if ((await limiter.hit(key, limits.perFormWindowSeconds)) > limits.perForm)
-    throw await limited(limiter, key)
+  const key = `form-builder:f:${digest(secret, `f\u0000${formRef}`)}`
+  const count = await limiter.hit(key, limits.perFormWindowSeconds)
+  if (count <= limits.perForm) return
+  // Valid answers from many addresses can spend a form's budget and close it to everyone for
+  // the window (a residual risk, RFC-0040 §13): the first refusal of a window is reported once.
+  if (count === limits.perForm + 1) onSpent?.()
+  throw await limited(limiter, key)
 }
 
 /**
- * Take one mail from the hourly budget of `owner` (a tenant id, or `''` without tenancy).
- * `false` when the budget is spent: the caller skips the mail and logs it.
+ * Count `bytes` of accepted uploads on the form `formRef`, and refuse over
+ * `uploads.maxBytesPerFormPerHour` (RFC-0040 §6.3): a form can't be used to fill the disk.
+ *
+ * @throws FormBuilderError `form_builder_rate_limited` with `retryAfter`
+ * @example
+ * await countUploadBytes(limiter, settings.maxBytesPerFormPerHour, secret, 'tenant:0190…', 52_431)
+ */
+export async function countUploadBytes(
+  limiter: Limiter,
+  budget: number,
+  secret: CounterKey,
+  formRef: string,
+  bytes: number,
+): Promise<void> {
+  if (bytes <= 0) return
+  const key = `form-builder:b:${digest(secret, `b\u0000${formRef}`)}`
+  if ((await limiter.hit(key, HOUR_SECONDS, bytes)) > budget) throw await limited(limiter, key)
+}
+
+/** The app-wide cap on one inbox, as a multiple of `perAddressPerHour` (a backstop only). */
+export const INBOX_BACKSTOP_FACTOR = 10
+
+/**
+ * Take one submission mail from the budgets: the team's (`perTenantPerHour`), the team's per
+ * inbox (`perAddressPerHour`), and an app-wide backstop per inbox
+ * (`INBOX_BACKSTOP_FACTOR × perAddressPerHour`). Per team first, so one team can't use up another
+ * team's mail to a shared inbox; the backstop still keeps the app's domain from mailing one inbox
+ * in bulk through many teams. `false`: not sent. The inbox is keyed lowercased and hashed.
  *
  * @example
- * if (await takeMail(limiter, settings.rateLimit, salt, tenant ?? '')) await send()
+ * if (await takeMail(limiter, settings.notify, secret, tenant, 'team@example.com')) send()
  */
 export async function takeMail(
   limiter: Limiter,
-  limits: RateLimitSettings,
-  salt: string,
+  notify: NotifySettings,
+  secret: CounterKey,
   owner: string,
+  address: string,
 ): Promise<boolean> {
-  const key = `form-builder:m:${digest(salt, owner)}`
-  return (await limiter.hit(key, MAIL_WINDOW_SECONDS)) <= limits.mailsPerHour
+  const inboxId = address.toLowerCase()
+  const team = `form-builder:mt:${digest(secret, `mt\u0000${owner}`)}`
+  const teamInbox = `form-builder:ma:${digest(secret, `ma\u0000${owner}\u0000${inboxId}`)}`
+  const inbox = `form-builder:mg:${digest(secret, `mg\u0000${inboxId}`)}`
+  // All are counted even when one is spent: a refused mail still used an attempt, so a flood
+  // can't probe which budget is left.
+  const teamCount = await limiter.hit(team, HOUR_SECONDS)
+  const teamInboxCount = await limiter.hit(teamInbox, HOUR_SECONDS)
+  const inboxCount = await limiter.hit(inbox, HOUR_SECONDS)
+  return (
+    teamCount <= notify.perTenantPerHour &&
+    teamInboxCount <= notify.perAddressPerHour &&
+    inboxCount <= notify.perAddressPerHour * INBOX_BACKSTOP_FACTOR
+  )
 }
 
 /**
@@ -136,18 +196,6 @@ export function addressBucket(address: string): string {
     .join(':')}::/64`
 }
 
-/**
- * The salt of the address hashes, derived from secret key material (never the material itself).
- *
- * @example
- * saltOf(keyring.derive('form-builder.rate-limit').toString('hex'))
- */
-export function saltOf(secret: string): string {
-  return createHash('sha256')
-    .update(`strutvane/form-builder/rate-limit\u0000${secret}`)
-    .digest('hex')
-}
-
 /** The eight 16-bit groups of an address `isIPv6` accepted (an embedded IPv4 tail included). */
 function expandIPv6(address: string): number[] | undefined {
   let text = address
@@ -172,8 +220,8 @@ function expandIPv6(address: string): number[] | undefined {
     : undefined
 }
 
-function digest(salt: string, value: string): string {
-  return createHash('sha256').update(salt).update('\u0000').update(value).digest('base64url')
+function digest(secret: CounterKey, value: string): string {
+  return createHmac('sha256', secret).update(value).digest('base64url')
 }
 
 async function limited(limiter: Limiter, key: string): Promise<FormBuilderError> {

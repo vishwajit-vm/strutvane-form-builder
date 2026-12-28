@@ -33,7 +33,15 @@ export async function boundary(
   try {
     return await work()
   } catch (error) {
-    if (isFormBuilderError(error)) return problemFrom(error)
+    if (isFormBuilderError(error)) {
+      if (error.logFields !== undefined)
+        logger.warn('form-builder: a stored value failed its checks', {
+          action,
+          ...error.logFields,
+          hint: 'Edit the form through the API (or app code) to write it again; the row was changed outside the package.',
+        })
+      return problemFrom(error)
+    }
     if (isTenantRequired(error)) return problem('form_builder_tenant_required')
     if (isRequestError(error)) throw error
     logger.warn('form-builder: a request failed', {

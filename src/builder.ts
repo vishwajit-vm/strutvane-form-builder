@@ -19,7 +19,7 @@ import { deleteFiles, sweepForm } from './uploads.ts'
  *
  * @example
  * const form = await forms().create({ name: 'Contact', access: 'public', fields: [...] })
- * await forms().publish(form.id)
+ * await forms().publish(form.id) // the form's uuid
  */
 export class FormBuilder {
   /** The forms service (lower level: works on loaded rows). */
@@ -47,9 +47,9 @@ export class FormBuilder {
    * One form, or `undefined`.
    *
    * @example
-   * await forms().find(3)
+   * await forms().find(form.id)
    */
-  async find(id: number | string): Promise<FormView | undefined> {
+  async find(id: string): Promise<FormView | undefined> {
     const row = await this.forms.row(id)
     return row === undefined ? undefined : viewOf(row)
   }
@@ -59,9 +59,9 @@ export class FormBuilder {
    *
    * @throws FormBuilderError `form_builder_not_found`, `form_builder_validation_failed`
    * @example
-   * await forms().update(3, { status: 'closed' })
+   * await forms().update(form.id, { status: 'closed' })
    */
-  async update(id: number | string, body: unknown): Promise<FormView> {
+  async update(id: string, body: unknown): Promise<FormView> {
     return this.forms.update(await this.#row(id), body)
   }
 
@@ -70,12 +70,9 @@ export class FormBuilder {
    *
    * @throws FormBuilderError `form_builder_not_found`, `form_builder_empty_form`, `form_builder_conflict`
    * @example
-   * await forms().publish(3)
+   * await forms().publish(form.id)
    */
-  async publish(
-    id: number | string,
-    options: { readonly createdBy?: string } = {},
-  ): Promise<FormView> {
+  async publish(id: string, options: { readonly createdBy?: string } = {}): Promise<FormView> {
     return this.forms.publish(await this.#row(id), options.createdBy ?? null)
   }
 
@@ -83,9 +80,9 @@ export class FormBuilder {
    * One published version, or `undefined`.
    *
    * @example
-   * await forms().version(3, 1)
+   * await forms().version(form.id, 1)
    */
-  async version(id: number | string, version: number): Promise<VersionView | undefined> {
+  async version(id: string, version: number): Promise<VersionView | undefined> {
     const row = await this.forms.row(id)
     return row === undefined ? undefined : this.forms.version(row, version)
   }
@@ -96,9 +93,9 @@ export class FormBuilder {
    *
    * @throws FormBuilderError `form_builder_not_found`
    * @example
-   * await forms().delete(3)
+   * await forms().delete(form.id)
    */
-  async delete(id: number | string): Promise<number> {
+  async delete(id: string): Promise<number> {
     return this.deleteRow(await this.#row(id))
   }
 
@@ -117,16 +114,16 @@ export class FormBuilder {
     const failed = (await deleteFiles(place, keys)).length
     // Then the whole folder: files no row named (a submission racing the delete, a crash
     // between storing a file and writing its row) must not outlive the form either.
-    return failed + (await sweepForm(place, formId))
+    return failed + (await sweepForm(place, String(row['uuid'])))
   }
 
   /**
    * One submission, or `undefined`.
    *
    * @example
-   * await forms().submission(12)
+   * await forms().submission(submissionId)
    */
-  async submission(id: number | string): Promise<SubmissionView | undefined> {
+  async submission(id: string): Promise<SubmissionView | undefined> {
     const row = await this.submissions.row(id)
     return row === undefined ? undefined : this.submissions.view(row)
   }
@@ -136,9 +133,9 @@ export class FormBuilder {
    *
    * @throws FormBuilderError `form_builder_not_found`
    * @example
-   * await forms().deleteSubmission(12)
+   * await forms().deleteSubmission(submissionId)
    */
-  async deleteSubmission(id: number | string): Promise<number> {
+  async deleteSubmission(id: string): Promise<number> {
     const row = await this.submissions.row(id)
     if (row === undefined) throw new FormBuilderError('form_builder_not_found')
     return this.submissions.delete(row)
@@ -149,7 +146,7 @@ export class FormBuilder {
     return tenantNow()
   }
 
-  async #row(id: number | string): Promise<Row> {
+  async #row(id: string): Promise<Row> {
     const row = await this.forms.row(id)
     if (row === undefined) throw new FormBuilderError('form_builder_not_found')
     return row

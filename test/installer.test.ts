@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { replayInSandbox } from '@strutvane/framework/database'
 import { checkIdempotent, runInstaller } from '@strutvane/framework/devkit'
 import { describe, expect, it } from 'vitest'
+import { findTableClashes, formTablesIn } from '../src/install/clash.ts'
 import {
   CONFIG_PATH,
   CONFIG_SOURCE,
@@ -65,7 +66,7 @@ function skeleton(tenancy?: boolean, column?: string): string {
 const read = (root: string, path: string): string => readFileSync(join(root, path), 'utf8')
 
 describe('installer', () => {
-  it('writes config, policy and migration and lists the provider and config, without env keys', async () => {
+  it('writes config, policy, migration and the disk key, and lists the provider and config', async () => {
     const root = skeleton()
     const result = await runInstaller(installer, { projectRoot: root })
     expect(result.committed).toBe(true)
@@ -74,7 +75,10 @@ describe('installer', () => {
     expect(read(root, MIGRATION_PATH)).toContain("'form_builder_forms'")
     expect(read(root, MIGRATION_PATH)).not.toContain('t.tenant(')
     expect(read(root, MIGRATION_PATH)).not.toContain('global: true')
-    expect(read(root, '.env')).toBe('APP_NAME=Blog\n')
+    expect(read(root, '.env')).toContain('FORM_BUILDER_DISK=local')
+    expect(read(root, '.env.example')).toContain('FORM_BUILDER_DISK=local')
+    expect(read(root, CONFIG_PATH)).toContain("env.string('FORM_BUILDER_DISK', 'local')")
+    expect(read(root, MIGRATION_PATH)).toContain("t.uuid('uuid')")
     expect(read(root, 'bootstrap/providers.ts')).toContain(
       "import { FormBuilderServiceProvider } from '@strutvane/form-builder/provider'",
     )
@@ -143,6 +147,55 @@ describe('installer', () => {
     await runInstaller(installer, { projectRoot: root })
     expect(read(root, CONFIG_PATH)).toBe('// mine\nexport default {}\n')
     expect(await checkIdempotent(installer, { projectRoot: root })).toEqual([])
+  })
+
+  it('refuses, changing nothing, when the app already has a table under one of its names', async () => {
+    for (const source of [
+      "schema.create('form_builder_forms', (t) => {})",
+      "await schema.table('form_builder_submissions', (t) => {})",
+      "schema.rename('old_forms', 'form_builder_versions')",
+      'export const Forms = Model("form_builder_endpoints", {})',
+      'await db.run(sql`CREATE TABLE IF NOT EXISTS public."form_builder_forms" (id int)`)',
+    ]) {
+      const root = skeleton()
+      mkdirSync(join(root, 'database', 'migrations', 'nested'), { recursive: true })
+      writeFileSync(join(root, 'database', 'migrations', 'nested', 'mine.ts'), source)
+      const before = read(root, 'bootstrap/providers.ts')
+      const error = await runInstaller(installer, { projectRoot: root }).then(
+        () => undefined,
+        (caught: unknown) => caught,
+      )
+      expect(String(error), source).toContain('database/migrations/nested/mine.ts')
+      expect(String(error), source).toContain('Nothing was changed')
+      expect(read(root, 'bootstrap/providers.ts')).toBe(before)
+      expect(read(root, '.env')).toBe('APP_NAME=Blog\n')
+      expect(() => read(root, CONFIG_PATH)).toThrow()
+    }
+  })
+
+  it('skips its own migration, mentions in column names and other tables, and reruns cleanly', async () => {
+    const root = skeleton()
+    mkdirSync(join(root, 'app', 'models'), { recursive: true })
+    writeFileSync(
+      join(root, 'app', 'models', 'note.model.ts'),
+      "t.json('form_builder_forms'); Model('notes', {}); schema.create('form_builder_formsx')",
+    )
+    await runInstaller(installer, { projectRoot: root })
+    expect(await findTableClashes(root, [MIGRATION_PATH])).toEqual([])
+    // Without the skip, the package's own migration is (rightly) a declaration.
+    const own = await findTableClashes(root, [])
+    expect([...new Set(own.map((c) => c.path))]).toEqual([MIGRATION_PATH])
+    expect(own.map((c) => c.table)).toEqual([
+      'form_builder_forms',
+      'form_builder_versions',
+      'form_builder_submissions',
+      'form_builder_endpoints',
+    ])
+    await runInstaller(installer, { projectRoot: root })
+    expect(formTablesIn("schema.create('FORM_BUILDER_FORMS')")).toEqual(['form_builder_forms'])
+    expect(formTablesIn('create table [dbo].[form_builder_versions] (x int)')).toEqual([
+      'form_builder_versions',
+    ])
   })
 
   it('uninstalls the provider and config entry, and keeps files and data', async () => {

@@ -132,6 +132,55 @@ export const MAX_ACCEPT = 20
 /** The largest magnitude a number rule or answer may have (exact in a double). */
 export const MAX_NUMBER = 1e15
 
+/**
+ * The types a file field's `accept` may name: exactly what the framework's sniffer (`detectMime`)
+ * can produce from a file's bytes, minus active content (RFC-0040 §4.2). A type the sniffer never
+ * produces would refuse every upload, so naming one is an error that says so on write instead of
+ * a form nobody can fill in. `image/*` is the one wildcard (active SVG is refused separately).
+ */
+export const SNIFFABLE_TYPES: readonly string[] = Object.freeze([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/bmp',
+  'image/tiff',
+  'application/zip',
+  'application/gzip',
+  'video/mp4',
+  'text/plain',
+  'image/*',
+])
+
+/**
+ * Types and wildcards never accepted, whatever an admin names: catch-alls that would take any
+ * bytes, and executables (RFC-0040 §4.2). Active content is refused through the framework's own
+ * list (`isActiveContent`).
+ */
+const NEVER_ACCEPTED: ReadonlySet<string> = new Set([
+  '*/*',
+  'application/*',
+  'application/octet-stream',
+  'application/x-msdownload',
+  'application/x-executable',
+  'application/x-sh',
+  'application/x-elf',
+  'application/x-mach-binary',
+  'application/vnd.microsoft.portable-executable',
+  'application/java-archive',
+])
+
+/** The largest stored answers document, as JSON bytes (RFC-0040 §6.3). */
+export const MAX_ANSWERS_BYTES: number = 256 * 1024
+
+/**
+ * A stored file descriptor's largest JSON size: its key (tenant prefix, form folder, a uuid and
+ * an extension), the client's name (sanitised by the framework, at most 255 characters, each up
+ * to 4 bytes), the sniffed type, the size and a SHA-256, with the JSON punctuation.
+ */
+const FILE_DESCRIPTOR_BYTES = 1600
+
 const FIELD_KEYS = [
   'name',
   'type',
@@ -249,7 +298,57 @@ export function readDefinition(
     seen.add(field.name)
     fields.push(field)
   })
-  return Object.freeze({ fields: Object.freeze(fields) })
+  const definition: FormDefinition = Object.freeze({ fields: Object.freeze(fields) })
+  // Only once every field passed: the estimate reads the filled-in rules.
+  if (fields.length === raw.length && largestAnswersBytes(definition) > MAX_ANSWERS_BYTES)
+    issues.push(issue(['fields'], 'too_large', {}, 'fields'))
+  return definition
+}
+
+/**
+ * The largest JSON the answers to `definition` can take once stored, in bytes: every field at
+ * its largest (text at `maxLength` code points of 4 UTF-8 bytes each, the most a code point the
+ * validator accepts takes, since control characters, the only ones JSON escapes longer, are
+ * refused; a multiselect with every option; a file field with `maxFiles` descriptors). A
+ * definition whose largest answers exceed {@link MAX_ANSWERS_BYTES} is refused on write, so no
+ * valid submission is ever refused for size (RFC-0040 §4.2).
+ *
+ * @example
+ * largestAnswersBytes({ fields: [{ name: 'ok', type: 'checkbox', label: 'OK' }] }) // 14
+ */
+export function largestAnswersBytes(definition: FormDefinition): number {
+  let total = 2
+  for (const field of definition.fields) {
+    // "name": plus a comma.
+    total += field.name.length + 4
+    const rules = field.rules ?? {}
+    switch (field.type) {
+      case 'text':
+      case 'textarea':
+      case 'email':
+        total += 2 + 4 * (rules.maxLength ?? TEXT_LIMITS[field.type].default)
+        break
+      case 'number':
+        total += 24
+        break
+      case 'select':
+        total += 2 + Math.max(4, ...(field.options ?? []).map((o) => o.value.length))
+        break
+      case 'multiselect':
+        total += 2 + (field.options ?? []).reduce((sum, o) => sum + o.value.length + 3, 0)
+        break
+      case 'checkbox':
+        total += 5
+        break
+      case 'date':
+        total += 12
+        break
+      case 'file':
+        total += 2 + (rules.maxFiles ?? 1) * (FILE_DESCRIPTOR_BYTES + 1)
+        break
+    }
+  }
+  return total
 }
 
 function readField(
@@ -472,15 +571,46 @@ function mimeList(
   }
   const out = new Set<string>()
   raw.forEach((item: unknown, index) => {
-    if (typeof item !== 'string' || !MIME_PATTERN.test(item.toLowerCase())) {
+    const pattern = typeof item === 'string' ? item.toLowerCase() : ''
+    // An admin can't open the door to content that runs in a browser or to catch-alls, even by
+    // naming them: the files are personal data served back to staff from the app's own origin.
+    // Checked first, so `*/*` is named as refused rather than as malformed.
+    if (NEVER_ACCEPTED.has(pattern)) {
+      issues.push(
+        issue(
+          [...at, index],
+          'file_type_not_allowed',
+          { accept: SNIFFABLE_TYPES.join(', ') },
+          'accept',
+        ),
+      )
+      return
+    }
+    if (!MIME_PATTERN.test(pattern)) {
       issues.push(issue([...at, index], 'invalid_rule', {}, 'accept'))
       return
     }
-    const pattern = item.toLowerCase()
-    // An admin can't open the door to content that runs in a browser, even by naming it: the
-    // files are personal data served back to staff from the app's own origin (RFC-0040 §4.2).
     if (!pattern.endsWith('/*') && isActiveContent(pattern)) {
-      issues.push(issue([...at, index], 'active_content', {}, 'accept'))
+      issues.push(
+        issue(
+          [...at, index],
+          'file_type_not_allowed',
+          { accept: SNIFFABLE_TYPES.join(', ') },
+          'accept',
+        ),
+      )
+      return
+    }
+    // Only types the sniffer can produce: anything else would refuse every upload.
+    if (!SNIFFABLE_TYPES.includes(pattern)) {
+      issues.push(
+        issue(
+          [...at, index],
+          'file_type_not_sniffable',
+          { sniffable: SNIFFABLE_TYPES.join(', ') },
+          'accept',
+        ),
+      )
       return
     }
     out.add(pattern)

@@ -25,27 +25,42 @@ export const CONFIG_SOURCE: string = `// Form builder (@strutvane/form-builder):
 //   schedule.command('form-builder:prune').daily()
 import { defineConfig } from '@strutvane/framework'
 
-export default defineConfig(() => ({
+export default defineConfig((env) => ({
   // Where the API is served. The last segment starts with _ so it never meets a resource route.
   path: '/api/_forms',
-  // Uploaded answers go to this disk. It must be private: submissions hold personal data.
-  disk: 'local',
+  // Where the admin screens live in the UI, and the permission they need (grant it in your role
+  // map; every API call is still checked by app/policies/form-builder.policy.ts).
+  uiPath: '/form-builder',
+  permissions: { view: 'form_builder.view' },
+  // Uploaded answers go to this disk. It must be private (no url, not public, not served under
+  // public/): the app refuses to boot otherwise. Submissions hold personal data.
+  disk: env.string('FORM_BUILDER_DISK', 'local'),
   // The hidden field bots fill in (a form field may not use this name).
   honeypot: 'website',
-  // Days answers are kept (null: until deleted). A form's own retentionDays wins.
+  // Days answers are kept (null: until deleted; consider 365). A form's own retentionDays wins.
   retentionDays: null,
-  // Public submissions: attempts per address and form, attempts per address on any link (an IPv6
-  // address counts by its /64), accepted answers per form, and notification mails per team per
-  // hour. Behind a proxy, set trustProxy in config/app.ts, or every visitor shares one address.
+  // Public links: requests per address on any link (an IPv6 address counts by its /64), attempts
+  // per address and form, and accepted answers per form. Behind a proxy, set trustProxy in
+  // config/app.ts, or every visitor shares one address.
   rateLimit: {
+    perAddressAllForms: 30,
+    perAddressAllFormsWindowSeconds: 600,
     perAddress: 10,
     perAddressWindowSeconds: 600,
-    perAddressAllForms: 30,
     perForm: 500,
     perFormWindowSeconds: 3600,
-    mailsPerHour: 200,
   },
-  uploads: { maxFileSize: '10MB' },
+  // Submission mails. With teams, notify addresses must be at one of allowedDomains (a domain
+  // also allows its subdomains) unless anyAddress is true. Mails per team and per inbox per hour.
+  // queue: a queue connection ('default': the app's default), or false to send after the response.
+  notify: {
+    allowedDomains: [],
+    anyAddress: false,
+    perTenantPerHour: 100,
+    perAddressPerHour: 20,
+    queue: 'default',
+  },
+  uploads: { maxFileSize: '10MB', maxBytesPerFormPerHour: '500MB' },
   export: { maxRows: 50000 },
   routes: true,
   screens: true,
@@ -56,6 +71,8 @@ export default defineConfig(() => ({
 export const POLICY_SOURCE: string = `// Who may design forms and read their answers (@strutvane/form-builder). Deny by default:
 // nobody may, until you say who. Only a literal true allows. With teams, every check already runs
 // inside the caller's team: a form of another team is never passed here.
+//
+// The admin screens also need the permission form_builder.view (config permissions.view).
 //
 //   viewAny            GET /api/_forms (the form list) and the admin screens
 //   view               one form; a form you may not view answers 404 everywhere
@@ -71,7 +88,7 @@ export const POLICY_SOURCE: string = `// Who may design forms and read their ans
 import type { AuthUser } from '@strutvane/framework'
 
 interface FormSubject {
-  readonly id: number
+  readonly id: string // the form's uuid
   readonly name: string
   readonly status: string
   readonly access: string
@@ -153,17 +170,19 @@ export function migrationSource(tenancy: boolean, column = 'tenant_id'): string 
 // The tables of @strutvane/form-builder. { internal: true }: no generated API or screen; they are
 // written only through the package, which checks every definition and answer.
 //
-// - form_builder_forms: one row per form (its draft and settings).
+// - form_builder_forms: one row per form (its draft and settings). uuid is the public id.
 // - form_builder_versions: immutable published definitions; answers point at the one they used.
 // - form_builder_submissions: the answers (declared fields only; no address or user agent).
-// - form_builder_endpoints: SHA-256 of a public link key -> (team, form). Global, so a guest
-//   without a team can open a link; it holds no form content and never the key itself.
+// - form_builder_endpoints: SHA-256 (hex) of a public link key -> (team, form). Global, so a
+//   guest without a team can open a link; it holds no form content and never the key itself,
+//   and it is only an index: the key is checked again against the form inside its team.
 export default migration({
   up(schema) {
     schema.create(
       'form_builder_forms',
       (t) => {
         t.id()
+        t.uuid('uuid')
 ${tenant}        t.string('name', 200)
         t.string('status', 16).default('draft')
         t.string('access', 16).default('members')
@@ -173,6 +192,7 @@ ${tenant}        t.string('name', 200)
         t.json('settings')
         t.string('created_by', 64).nullable()
         t.timestamps()
+        t.unique(['uuid'])
         t.unique(['public_key'])
         t.index(['status'])
       },
@@ -195,12 +215,15 @@ ${tenant}        t.foreignId('form_id').constrained('form_builder_forms').cascad
       'form_builder_submissions',
       (t) => {
         t.id()
+        t.uuid('uuid')
 ${tenant}        t.foreignId('form_id').constrained('form_builder_forms').cascadeOnDelete()
         t.foreignId('version_id').constrained('form_builder_versions').cascadeOnDelete()
         t.json('answers')
         t.string('submitter_id', 64).nullable()
         t.timestamps()
+        t.unique(['uuid'])
         t.index(['form_id', 'id'])
+        t.index(['form_id', 'uuid'])
         t.index(['created_at'])
       },
       { internal: true },
@@ -214,6 +237,7 @@ ${tenant}        t.foreignId('form_id').constrained('form_builder_forms').cascad
         t.bigInteger('form_id')
         t.unique(['key_hash'])
         t.index(['form_id'])
+        t.index(['owner_tenant'])
       },
       { internal: true${global} },
     )

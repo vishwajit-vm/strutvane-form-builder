@@ -6,7 +6,7 @@
  */
 import { FormBuilderError } from '../errors.ts'
 import { FORM_STATUSES, type FormStatus } from '../input.ts'
-import { idOf } from '../names.ts'
+import { uuidOf } from '../names.ts'
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../page.ts'
 
 /**
@@ -17,7 +17,7 @@ import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../page.ts'
  */
 export interface FormsQuery {
   readonly status: FormStatus | undefined
-  readonly cursor: number | undefined
+  readonly cursor: string | undefined
   readonly limit: number
 }
 
@@ -28,8 +28,8 @@ export interface FormsQuery {
  * parseSubmissionsQuery(new URLSearchParams('form=3'))
  */
 export interface SubmissionsQuery {
-  readonly form: number | undefined
-  readonly cursor: number | undefined
+  readonly form: string | undefined
+  readonly cursor: string | undefined
   readonly limit: number
 }
 
@@ -79,10 +79,10 @@ export function parseNoQuery(params: URLSearchParams): void {
   single(params, [])
 }
 
-function idParam(value: string | undefined, name: string): number | undefined {
+function idParam(value: string | undefined, name: string): string | undefined {
   if (value === undefined) return undefined
-  const id = idOf(value)
-  if (id === undefined) bad(`${name} must be a positive whole number`)
+  const id = uuidOf(value)
+  if (id === undefined) bad(`${name} must be an id from this API (a lowercase uuid)`)
   return id
 }
 

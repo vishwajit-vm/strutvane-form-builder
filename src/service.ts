@@ -19,17 +19,19 @@ import {
   type FormDefinition,
   isPlainObject,
 } from './definition.ts'
-import { FormBuilderError, isUniqueViolation } from './errors.ts'
+import { corrupt, FormBuilderError, isFormBuilderError, isUniqueViolation } from './errors.ts'
 import {
+  ANY_ADDRESS,
   checkChange,
   checkCreate,
   type FormAccess,
   type FormSettings,
   type FormStatus,
+  type InputRules,
   storedSettings,
 } from './input.ts'
 import { isPublicKey, keyHash, newPublicKey } from './keys.ts'
-import { idOf } from './names.ts'
+import { idOf, uuidOf } from './names.ts'
 import { type FormModels, models, type Row } from './orm.ts'
 import { keysetPage, type Page } from './page.ts'
 import type { FormSubject } from './policy.ts'
@@ -43,7 +45,8 @@ import { compileForm, type FormValidator } from './validator.ts'
  * const form: FormView = await service.create(body, actorId)
  */
 export interface FormView {
-  readonly id: number
+  /** The form's public id (a UUIDv7): every URL and export uses it, never the row number. */
+  readonly id: string
   readonly name: string
   readonly status: FormStatus
   readonly access: FormAccess
@@ -66,8 +69,8 @@ export interface FormView {
  * const version: VersionView = await service.version(form, 2)
  */
 export interface VersionView {
-  readonly id: number
-  readonly formId: number
+  /** The form's uuid. */
+  readonly formId: string
   readonly version: number
   readonly fields: FormDefinition['fields']
   readonly createdBy: string | null
@@ -81,6 +84,8 @@ export interface VersionView {
  * const { validator } = await service.currentVersion(form)
  */
 export interface LiveVersion extends VersionView {
+  /** The version row's number (internal: submissions point at it). */
+  readonly rowId: number
   readonly definition: FormDefinition
   readonly validator: FormValidator
 }
@@ -104,7 +109,8 @@ export interface LinkTarget {
  */
 export interface FormListOptions {
   readonly status?: FormStatus
-  readonly cursor?: number
+  /** The `nextCursor` of a previous page (a form uuid). */
+  readonly cursor?: string
   readonly limit: number
   /** The per-row check (the policy's `view`). */
   readonly visible: (form: FormSubject) => Promise<boolean>
@@ -114,20 +120,40 @@ export interface FormListOptions {
 export const VALIDATOR_CACHE_SIZE = 200
 
 /**
- * The forms service. One per app (bound to `FormServiceToken`).
+ * What the service needs besides the settings.
  *
  * @example
- * const forms = app.make(FormServiceToken)
+ * const options: FormServiceOptions = { tenancy: true, ids: () => app.make(IdGeneratorToken)() }
+ */
+export interface FormServiceOptions {
+  /** Does the app have tenancy? (Notify addresses are then restricted, RFC-0040 §9.) */
+  readonly tenancy: boolean
+  /** New public ids: UUIDv7 from the app's `IdGeneratorToken`. */
+  readonly ids: () => string
+}
+
+/**
+ * The forms service. One per app (reached through `FormBuilderServiceToken`).
+ *
+ * @example
+ * const forms = new FormService(settings, { tenancy: false, ids: uuidv7 })
  * const form = await forms.create({ name: 'Contact', access: 'public' }, user.id)
  */
 export class FormService {
   /** The resolved `config/form-builder.ts`. */
   readonly settings: FormBuilderSettings
+  readonly #options: FormServiceOptions
   #models: FormModels | undefined
   readonly #validators = new Map<string, LiveVersion>()
 
-  constructor(settings: FormBuilderSettings) {
+  constructor(settings: FormBuilderSettings, options: FormServiceOptions) {
     this.settings = settings
+    this.#options = options
+  }
+
+  /** A new public id (UUIDv7). */
+  newId(): string {
+    return this.#options.ids()
   }
 
   /** The ORM models (built on first use, after the app's schema is registered). */
@@ -136,9 +162,17 @@ export class FormService {
     return this.#models
   }
 
-  /** What a definition is checked against. */
-  get limits(): DefinitionLimits {
-    return { maxFileSize: this.settings.maxFileSize, honeypot: this.settings.honeypot }
+  /** What a definition and the settings are checked against. */
+  get limits(): InputRules {
+    const notify = this.settings.notify
+    return {
+      maxFileSize: this.settings.maxFileSize,
+      honeypot: this.settings.honeypot,
+      notify:
+        this.#options.tenancy && !notify.anyAddress
+          ? { restricted: true, allowedDomains: notify.allowedDomains }
+          : ANY_ADDRESS,
+    }
   }
 
   /**
@@ -158,6 +192,7 @@ export class FormService {
       try {
         const row = await forms.transaction(async () => {
           const created = await forms.forceCreate({
+            uuid: this.newId(),
             name: input.name,
             status: 'draft',
             access: input.access,
@@ -183,12 +218,25 @@ export class FormService {
   }
 
   /**
-   * One form of the current tenant, or `undefined`.
+   * One form of the current tenant by its uuid, or `undefined` (also for a malformed id).
    *
    * @example
-   * await forms.row(3)
+   * await forms.row('0190a6c2-7f3e-7b51-9f0e-1c2d3e4f5a6b')
    */
-  async row(id: number | string): Promise<Row | undefined> {
+  async row(id: string): Promise<Row | undefined> {
+    const key = uuidOf(id)
+    if (key === undefined) return undefined
+    return this.models.forms.query().where('uuid', key).first()
+  }
+
+  /**
+   * One form of the current tenant by its row number (internal: the link index and the
+   * submissions store it), or `undefined`.
+   *
+   * @example
+   * await forms.rowById(3)
+   */
+  async rowById(id: number): Promise<Row | undefined> {
     const key = idOf(id)
     if (key === undefined) return undefined
     return this.models.forms.query().where('id', key).first()
@@ -206,8 +254,8 @@ export class FormService {
       (before, size) => {
         let query = forms.query()
         if (options.status !== undefined) query = query.where('status', options.status)
-        if (before !== undefined) query = query.where('id', '<', before)
-        return query.orderBy('id', 'desc').limit(size).get()
+        if (before !== undefined) query = query.where('uuid', '<', before)
+        return query.orderBy('uuid', 'desc').limit(size).get()
       },
       async (row) => ((await options.visible(subjectOf(row))) ? viewOf(row) : undefined),
       options.limit,
@@ -271,8 +319,9 @@ export class FormService {
           const fresh = await forms.query().where('id', id).first()
           if (fresh === undefined) throw new FormBuilderError('form_builder_not_found')
           // Checked again against today's limits: the draft was checked when written, but the
-          // app's upload cap or honeypot name may have changed since.
-          const definition = checkDefinition(storedDraft(fresh['draft']), this.limits)
+          // app's upload cap or honeypot name may have changed since (the issues go back to the
+          // admin who publishes, so they can fix the draft).
+          const definition = checkDefinition(fresh['draft'], this.limits)
           if (definition.fields.length === 0) throw new FormBuilderError('form_builder_empty_form')
           const next = Number(fresh['current_version']) + 1
           await versions.forceCreate({
@@ -310,10 +359,7 @@ export class FormService {
       .where('version', number)
       .first()
     if (found === undefined) return undefined
-    const fields = isPlainObject(found['definition'])
-      ? fieldsOf(found['definition'])
-      : Object.freeze([])
-    return versionViewOf(found, fields)
+    return versionViewOf(row, found, storedDefinition(row, found['definition']).fields)
   }
 
   /**
@@ -321,10 +367,11 @@ export class FormService {
    * tenant and version id), or `undefined` when never published.
    *
    * A stored definition is checked again before it is compiled: a row edited by hand can't turn
-   * into a validator that accepts what the definition rules forbid. A definition that fails is
-   * logged by the caller and answered as unavailable.
+   * into a validator that accepts what the definition rules forbid. A definition that fails
+   * (including one with a field the honeypot setting now names) is answered as unavailable and
+   * logged with the form's uuid (RFC-0040 §3).
    *
-   * @throws FormBuilderError `form_builder_validation_failed` for a stored definition that no longer passes
+   * @throws FormBuilderError `form_builder_unavailable` for a stored definition that no longer passes
    * @example
    * const live = await forms.currentVersion(row)
    */
@@ -341,12 +388,19 @@ export class FormService {
     const cached = this.#validators.get(cacheKey)
     if (cached !== undefined) return cached
     // Versions are immutable, but the definition is checked against today's upload cap.
-    const definition = checkDefinition(found['definition'], {
-      ...this.limits,
-      maxFileSize: Math.max(this.limits.maxFileSize, maxStoredFileSize(found['definition'])),
-    })
+    let definition: FormDefinition
+    try {
+      definition = checkDefinition(found['definition'], {
+        maxFileSize: Math.max(this.limits.maxFileSize, maxStoredFileSize(found['definition'])),
+        honeypot: this.settings.honeypot,
+      })
+    } catch (error) {
+      if (isFormBuilderError(error)) throw corrupt(String(row['uuid']), 'definition')
+      throw error
+    }
     const live: LiveVersion = Object.freeze({
-      ...versionViewOf(found, definition.fields),
+      ...versionViewOf(row, found, definition.fields),
+      rowId: Number(found['id']),
       definition,
       validator: compileForm(definition, { extraKeys: [this.settings.honeypot] }),
     })
@@ -401,11 +455,11 @@ export class FormService {
  * What a policy sees of a form row.
  *
  * @example
- * subjectOf(row) // { id: 1, name: 'Contact', status: 'published', access: 'public' }
+ * subjectOf(row) // { id: '0190…', name: 'Contact', status: 'published', access: 'public' }
  */
 export function subjectOf(row: Row): FormSubject {
   return Object.freeze({
-    id: Number(row['id']),
+    id: String(row['uuid']),
     name: String(row['name']),
     status: String(row['status']),
     access: String(row['access']),
@@ -413,25 +467,40 @@ export function subjectOf(row: Row): FormSubject {
 }
 
 /**
- * A form row as the admin API answers it (never the tenant column).
+ * A form row as the admin API answers it (never the tenant column or the row number). The
+ * stored draft and settings are checked again on the way out (RFC-0040 §3).
  *
+ * @throws FormBuilderError `form_builder_unavailable` when a stored value no longer passes
  * @example
  * viewOf(row).publicKey
  */
 export function viewOf(row: Row): FormView {
   return {
-    id: Number(row['id']),
+    id: String(row['uuid']),
     name: String(row['name']),
     status: statusOf(row['status']),
     access: row['access'] === 'public' ? 'public' : 'members',
     publicKey: String(row['public_key']),
     currentVersion: Number(row['current_version']),
-    fields: fieldsOf(storedDraft(row['draft'])),
-    settings: storedSettings(row['settings']),
+    fields: storedDraft(row).fields,
+    settings: settingsOfRow(row),
     createdBy: typeof row['created_by'] === 'string' ? row['created_by'] : null,
     createdAt: isoOf(row['created_at']),
     updatedAt: isoOf(row['updated_at']),
   }
+}
+
+/**
+ * A form row's settings, checked again (RFC-0040 §3).
+ *
+ * @throws FormBuilderError `form_builder_unavailable` when they no longer pass
+ * @example
+ * settingsOfRow(row).notify
+ */
+export function settingsOfRow(row: Row): FormSettings {
+  const settings = storedSettings(row['settings'])
+  if (settings === undefined) throw corrupt(String(row['uuid']), 'settings')
+  return settings
 }
 
 /**
@@ -449,10 +518,9 @@ export function isoOf(value: unknown): string | null {
   return null
 }
 
-function versionViewOf(row: Row, fields: FormDefinition['fields']): VersionView {
+function versionViewOf(form: Row, row: Row, fields: FormDefinition['fields']): VersionView {
   return {
-    id: Number(row['id']),
-    formId: Number(row['form_id']),
+    formId: String(form['uuid']),
     version: Number(row['version']),
     fields,
     createdBy: typeof row['created_by'] === 'string' ? row['created_by'] : null,
@@ -464,14 +532,37 @@ function statusOf(value: unknown): FormStatus {
   return value === 'published' || value === 'closed' ? value : 'draft'
 }
 
-function storedDraft(value: unknown): unknown {
-  return isPlainObject(value) ? value : { fields: [] }
+/**
+ * The limits a stored definition is read with: its structure only. The honeypot and today's
+ * upload cap matter when a definition is published or answered, not when an admin reads it back
+ * (an admin must be able to see a draft to fix it).
+ */
+const STORED_LIMITS: DefinitionLimits = Object.freeze({
+  maxFileSize: MAX_MAX_FILE_SIZE,
+  honeypot: '',
+})
+
+function storedDraft(row: Row): FormDefinition {
+  return storedDefinition(row, row['draft'], 'draft')
 }
 
-function fieldsOf(value: unknown): FormDefinition['fields'] {
-  if (!isPlainObject(value)) return Object.freeze([])
+function storedDefinition(
+  form: Row,
+  value: unknown,
+  part: 'draft' | 'definition' = 'definition',
+): FormDefinition {
+  try {
+    return checkDefinition(value, STORED_LIMITS)
+  } catch (error) {
+    if (isFormBuilderError(error)) throw corrupt(String(form['uuid']), part)
+    throw error
+  }
+}
+
+function fieldsOf(value: unknown): readonly unknown[] {
+  if (!isPlainObject(value)) return []
   const fields = value['fields']
-  return Array.isArray(fields) ? (fields as FormDefinition['fields']) : Object.freeze([])
+  return Array.isArray(fields) ? fields : []
 }
 
 /**

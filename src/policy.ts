@@ -23,25 +23,46 @@ export const FORM_BUILDER_TARGET: PolicyTarget = Object.freeze({ name: 'FormBuil
  * @example
  * const ability: FormAbility = 'exportSubmissions'
  */
-export type FormAbility =
-  | 'viewAny'
-  | 'view'
-  | 'create'
-  | 'update'
-  | 'delete'
-  | 'submit'
-  | 'viewSubmissions'
-  | 'deleteSubmissions'
-  | 'exportSubmissions'
+export type FormAbility = (typeof FORM_ABILITIES)[number]
+
+/**
+ * Every ability the form builder asks, in the order the policy stub explains them (RFC-0040
+ * §6.1). `viewAny` and `create` take no form; the others take the {@link FormSubject}.
+ *
+ * @example
+ * FORM_ABILITIES.includes('submit') // true
+ */
+export const FORM_ABILITIES: readonly [
+  'viewAny',
+  'view',
+  'create',
+  'update',
+  'delete',
+  'submit',
+  'viewSubmissions',
+  'deleteSubmissions',
+  'exportSubmissions',
+] = [
+  'viewAny',
+  'view',
+  'create',
+  'update',
+  'delete',
+  'submit',
+  'viewSubmissions',
+  'deleteSubmissions',
+  'exportSubmissions',
+] as const
 
 /**
  * What a policy sees of a form: no draft, settings or link key.
  *
  * @example
- * const form: FormSubject = { id: 1, name: 'Contact', status: 'published', access: 'public' }
+ * const form: FormSubject = { id: '0190a6c2-7f3e-7b51-9f0e-1c2d3e4f5a6b', name: 'Contact', status: 'published', access: 'public' }
  */
 export interface FormSubject {
-  readonly id: number
+  /** The form's uuid. */
+  readonly id: string
   readonly name: string
   readonly status: string
   readonly access: string

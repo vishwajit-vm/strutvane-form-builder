@@ -7,13 +7,18 @@ import { PermissionProviderToken } from '@strutvane/framework/core'
 import { describe, expect, it } from 'vitest'
 import { FormBuilder } from '../src/builder.ts'
 import { forms } from '../src/facade.ts'
-import { tenancyOn } from '../src/provider.ts'
-import { FormBuilderToken } from '../src/tokens.ts'
+import { checkDisk, counterKey, tenancyOn } from '../src/provider.ts'
+import { FormBuilderServiceToken } from '../src/tokens.ts'
 import { actor, type FormsApp, formsApp } from './helpers/app.ts'
 
 const admin = actor('admin-1', ['admin'])
 
-type Command = { run(ctx: unknown): Promise<{ data: Record<string, unknown> }> }
+type Command = {
+  run(ctx: unknown): Promise<{ data?: Record<string, unknown>; exitCode?: number }>
+}
+
+/** A well-formed id no row has. */
+const NO_ID = '0190a6c2-7f3e-7b51-9f0e-000000000999'
 
 function prune(t: FormsApp) {
   const command = t.app.commands.find((c) => c.name === 'form-builder:prune') as Command | undefined
@@ -22,6 +27,7 @@ function prune(t: FormsApp) {
   const out = {
     success: (line: string) => lines.push(line),
     info: (line: string) => lines.push(line),
+    warn: (line: string) => lines.push(line),
   }
   return {
     lines,
@@ -38,7 +44,7 @@ describe('provider', () => {
 
   it('binds the builder, and forms() finds it inside the app only', async () => {
     const t = await formsApp()
-    expect(t.app.make(FormBuilderToken)).toBeInstanceOf(FormBuilder)
+    expect(t.app.make(FormBuilderServiceToken)).toBeInstanceOf(FormBuilder)
     expect(await t.as(undefined, async (builder) => builder === forms())).toBe(true)
     expect(() => forms()).toThrow()
     const bare = Application.configure({
@@ -66,35 +72,73 @@ describe('provider', () => {
       expect((await builder.publish(form.id)).currentVersion).toBe(1)
       expect((await builder.update(form.id, { name: 'Renamed' })).name).toBe('Renamed')
       expect((await builder.find(form.id))?.name).toBe('Renamed')
-      expect(await builder.find(999)).toBeUndefined()
+      expect(await builder.find(NO_ID)).toBeUndefined()
       expect((await builder.version(form.id, 1))?.version).toBe(1)
-      expect(await builder.version(999, 1)).toBeUndefined()
+      expect(await builder.version(NO_ID, 1)).toBeUndefined()
       expect(builder.tenant()).toBeNull()
-      await expect(builder.publish(999)).rejects.toMatchObject({ code: 'form_builder_not_found' })
-      await expect(builder.deleteSubmission(999)).rejects.toMatchObject({
+      await expect(builder.publish(NO_ID)).rejects.toMatchObject({ code: 'form_builder_not_found' })
+      await expect(builder.deleteSubmission(NO_ID)).rejects.toMatchObject({
         code: 'form_builder_not_found',
       })
-      expect(await builder.submission(999)).toBeUndefined()
+      expect(await builder.submission(NO_ID)).toBeUndefined()
       expect(await builder.delete(form.id)).toBe(0)
     })
   })
 
-  it('warns at boot about missing tables and a public upload disk', async () => {
-    const t = await formsApp({ tables: false, settings: { disk: 'public' } })
+  it('warns at boot about missing tables', async () => {
+    const t = await formsApp({ tables: false })
     const warnings = t.logger.messages('warn')
     expect(warnings.filter((m) => m === 'form-builder: a table is not in the schema')).toHaveLength(
       4,
     )
-    expect(warnings).toContain('form-builder: the upload disk looks public')
-    const configured = await formsApp({
-      settings: { disk: 'shared' },
-      config: { filesystems: { disks: { shared: { driver: 'local', visibility: 'public' } } } },
-    })
-    expect(configured.logger.messages('warn')).toContain(
-      'form-builder: the upload disk looks public',
-    )
     const quiet = await formsApp()
     expect(quiet.logger.messages('warn')).toEqual([])
+  })
+
+  it('refuses to boot on an upload disk that is undeclared or not private', async () => {
+    for (const [disk, disks] of [
+      ['public', undefined],
+      ['nope', undefined],
+      ['shared', { shared: { driver: 'local', visibility: 'public' } }],
+      ['cdn', { cdn: { driver: 'local', root: 'storage/app/cdn', url: 'https://cdn.example' } }],
+      ['served', { served: { driver: 'local', root: 'public/uploads' } }],
+    ] as const)
+      await expect(
+        formsApp({
+          settings: { disk },
+          ...(disks === undefined ? {} : { config: { filesystems: { disks } } }),
+        }),
+        disk,
+      ).rejects.toThrow(/config\/form-builder\.ts: disk must/)
+    const own = await formsApp({
+      settings: { disk: 'answers' },
+      config: {
+        filesystems: { disks: { answers: { driver: 'local', root: 'storage/app/answers' } } },
+      },
+    })
+    expect(() => checkDisk(own.app, 'answers')).not.toThrow()
+  })
+
+  it('needs the app keyring for its counters, with no fallback key', async () => {
+    const t = await formsApp()
+    const key = counterKey(t.app)
+    expect(key).toHaveLength(32)
+    expect(counterKey(t.app).equals(key)).toBe(true)
+    const unbound = { container: { has: () => false } }
+    expect(() => counterKey(unbound as never)).toThrow(
+      expect.objectContaining({ code: 'form_builder_invalid_config' }),
+    )
+    const broken = {
+      container: { has: () => true },
+      make: () => ({
+        derive: () => {
+          throw new Error('APP_KEY is not set')
+        },
+      }),
+    }
+    expect(() => counterKey(broken as never)).toThrow(
+      expect.objectContaining({ code: 'form_builder_invalid_config' }),
+    )
   })
 
   it('serves nothing when routes are off, and under a custom path', async () => {
@@ -109,7 +153,7 @@ describe('provider', () => {
     // The screens carry a permission; the framework denies screens when no provider is bound.
     t.app.container.value(PermissionProviderToken, {
       can: async (who: { roles?: readonly string[] }, permission: string) => ({
-        allowed: permission === 'form-builder.manage' && (who.roles ?? []).length > 0,
+        allowed: permission === 'form_builder.view' && (who.roles ?? []).length > 0,
       }),
     } as never)
     const shown = await t.json('GET', '/.well-known/strutvane.json', { actor: admin })
@@ -163,6 +207,39 @@ describe('provider', () => {
     expect((await command.run()).data).toMatchObject({ deleted: 0 })
     expect(command.lines).toContain('Deleted 1 submission(s).')
     const left = await t.json('GET', '/api/_forms/submissions', { actor: admin })
-    expect((left.body['data'] as { formId: number }[]).map((s) => s.formId)).toEqual([kept.long.id])
+    expect((left.body['data'] as { formId: string }[]).map((s) => s.formId)).toEqual([kept.long.id])
+  })
+
+  it('refuses team flags without tenancy, and malformed ids', async () => {
+    const t = await formsApp()
+    const command = prune(t)
+    for (const flags of [
+      { tenant: '0190a6c2-7f3e-7b51-9f0e-1c2d3e4f5a6b' },
+      { 'resume-after': '0190a6c2-7f3e-7b51-9f0e-1c2d3e4f5a6b' },
+    ])
+      expect((await command.run(flags)).exitCode).toBe(2)
+    expect(command.lines.join('\n')).toContain('only when the app has tenancy')
+  })
+
+  it('serves the screens under the configured UI path, behind the configured permission', async () => {
+    const t = await formsApp({
+      settings: { uiPath: '/admin/forms', permissions: { view: 'crm.forms' } },
+    })
+    t.app.container.value(PermissionProviderToken, {
+      can: async (_who: unknown, permission: string) => ({ allowed: permission === 'crm.forms' }),
+    } as never)
+    const text = JSON.stringify(
+      (await t.json('GET', '/.well-known/strutvane.json', { actor: admin })).body,
+    )
+    expect(text).toContain('/admin/forms/submissions')
+    // The default permission no longer opens them.
+    t.app.container.value(PermissionProviderToken, {
+      can: async (_who: unknown, permission: string) => ({
+        allowed: permission === 'form_builder.view',
+      }),
+    } as never)
+    expect(
+      JSON.stringify((await t.json('GET', '/.well-known/strutvane.json', { actor: admin })).body),
+    ).not.toContain('/admin/forms')
   })
 })

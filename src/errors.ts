@@ -97,8 +97,8 @@ export const PROBLEMS: Readonly<Record<FormBuilderErrorCode, FormBuilderProblem>
   },
   form_builder_conflict: {
     status: 409,
-    title: 'The form changed at the same time',
-    hint: 'Someone else published this form a moment ago. Load it again and retry.',
+    title: 'This form changed',
+    hint: 'A new version of the form was published meanwhile. Load it again and retry.',
   },
   form_builder_rate_limited: {
     status: 429,
@@ -120,35 +120,37 @@ export const PROBLEMS: Readonly<Record<FormBuilderErrorCode, FormBuilderProblem>
  * ISSUE_MESSAGES.too_long // 'The :attribute may have at most :max characters.'
  */
 export const ISSUE_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
+  // The framework's codes (RFC-0003), used wherever one exists (RFC-0040 §5).
   required: 'The :attribute is required.',
   invalid_type: 'The :attribute has the wrong type.',
-  unknown_key: 'This field is not accepted.',
   too_short: 'The :attribute needs at least :min characters.',
   too_long: 'The :attribute may have at most :max characters.',
+  too_small: 'The :attribute is below the minimum (:min).',
+  too_big: 'The :attribute is above the maximum (:max).',
+  not_in_list: 'Choose one of the listed options.',
+  invalid_email: 'The :attribute must be an email address.',
+  invalid_date: 'The :attribute must be a date (YYYY-MM-DD).',
+  file_empty: 'The file is empty.',
+  file_too_large: 'The file is larger than :max.',
+  file_type_not_allowed: 'This type of file is not accepted (allowed: :accept).',
+  too_many_files: 'At most :max files are accepted.',
+  // The package's own codes.
+  unknown_key: 'This field is not accepted.',
+  rule_not_supported: 'This rule does not apply to this kind of field.',
+  not_integer: 'The :attribute must be a whole number.',
+  file_type_not_sniffable:
+    'The :attribute names a type the server can not recognise from the file itself. Use one of: :sniffable (Office documents are recognised as application/zip).',
+  notify_domain_not_allowed:
+    'The :attribute must be an address at an allowed domain (notify.allowedDomains in config/form-builder.ts).',
   too_large: 'The :attribute is too large.',
   invalid_characters: 'The :attribute contains invisible or control characters.',
   invalid_name:
     'The :attribute must be a lowercase name (letters, digits and _), starting with a letter.',
   duplicate: 'The :attribute is used twice.',
   reserved: 'The :attribute is reserved.',
-  rule_not_supported: 'This rule does not apply to this kind of field.',
   invalid_rule: 'The :attribute rule is not valid.',
   out_of_range: 'The :attribute must be from :min to :max.',
-  too_few: 'Choose at least :min.',
   too_many: 'At most :max items are accepted.',
-  not_an_option: 'Choose one of the listed options.',
-  invalid_email: 'The :attribute must be an email address.',
-  invalid_number: 'The :attribute must be a number.',
-  not_integer: 'The :attribute must be a whole number.',
-  invalid_date: 'The :attribute must be a date (YYYY-MM-DD).',
-  date_too_early: 'The :attribute must be on or after :min.',
-  date_too_late: 'The :attribute must be on or before :max.',
-  must_accept: 'The :attribute must be checked.',
-  file_empty: 'The file is empty.',
-  file_too_large: 'The file is larger than :max.',
-  file_type_not_allowed: 'This type of file is not accepted (allowed: :accept).',
-  too_many_files: 'At most :max files are accepted.',
-  active_content: 'Files that run in a browser (HTML, SVG, scripts) are not accepted.',
   invalid_status: 'The :attribute can not change this way.',
   invalid_cursor: 'The cursor must be the next cursor of a previous page.',
   nothing_to_change: 'Give at least one field to change.',
@@ -199,6 +201,12 @@ export class FormBuilderError extends Error {
   readonly issues: readonly ValidationIssue[]
   /** For `form_builder_rate_limited`: seconds until another attempt is allowed. */
   readonly retryAfter: number | undefined
+  /**
+   * Fields for the app log, never for the client: for `form_builder_unavailable` raised on a
+   * stored value that failed its checks, the form's uuid and which part (`draft`, `definition`,
+   * `settings`).
+   */
+  readonly logFields: Readonly<Record<string, string | number>> | undefined
 
   constructor(
     code: FormBuilderErrorCode,
@@ -207,6 +215,7 @@ export class FormBuilderError extends Error {
       readonly hint?: string
       readonly issues?: readonly ValidationIssue[]
       readonly retryAfter?: number
+      readonly logFields?: Readonly<Record<string, string | number>>
     } = {},
   ) {
     const known = PROBLEMS[code]
@@ -217,7 +226,23 @@ export class FormBuilderError extends Error {
     this.status = known.status
     this.issues = (options.issues ?? []).slice(0, MAX_ISSUES)
     this.retryAfter = options.retryAfter
+    this.logFields = options.logFields
   }
+}
+
+/**
+ * A stored value (a row's JSON) that no longer passes the write checks: a hand-edited row, or a
+ * setting changed since. Answered `503 form_builder_unavailable`, logged with the form's uuid,
+ * never shown to the client (RFC-0040 §3).
+ *
+ * @example
+ * throw corrupt('0190…', 'settings')
+ */
+export function corrupt(
+  form: string,
+  part: 'draft' | 'definition' | 'settings' | 'uuid',
+): FormBuilderError {
+  return new FormBuilderError('form_builder_unavailable', { logFields: { form, part } })
 }
 
 /**

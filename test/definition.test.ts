@@ -5,8 +5,11 @@ import {
   type DefinitionLimits,
   isCalendarDate,
   isPlainObject,
+  largestAnswersBytes,
+  MAX_ANSWERS_BYTES,
   MAX_FIELDS,
   readDefinition,
+  SNIFFABLE_TYPES,
 } from '../src/definition.ts'
 import { FormBuilderError, isFormBuilderError } from '../src/errors.ts'
 
@@ -301,8 +304,26 @@ describe('checkDefinition', () => {
       'application/vnd.foo+xml',
     ])
       expect(issuesOf({ fields: [field({ type: 'file', rules: { accept: [type] } })] })).toEqual([
-        { code: 'active_content', field: 'fields.0.rules.accept.0' },
+        { code: 'file_type_not_allowed', field: 'fields.0.rules.accept.0' },
       ])
+    // Catch-alls and executables are never accepted, whatever an admin names.
+    for (const type of [
+      '*/*',
+      'application/*',
+      'application/octet-stream',
+      'application/x-msdownload',
+      'application/x-executable',
+    ])
+      expect(issuesOf({ fields: [field({ type: 'file', rules: { accept: [type] } })] })).toEqual([
+        { code: 'file_type_not_allowed', field: 'fields.0.rules.accept.0' },
+      ])
+    // Only types the sniffer can produce: anything else would refuse every upload.
+    for (const type of ['application/msword', 'text/*', 'audio/mpeg', 'text/csv', 'video/*'])
+      expect(issuesOf({ fields: [field({ type: 'file', rules: { accept: [type] } })] })).toEqual([
+        { code: 'file_type_not_sniffable', field: 'fields.0.rules.accept.0' },
+      ])
+    for (const type of SNIFFABLE_TYPES)
+      expect(issuesOf({ fields: [field({ type: 'file', rules: { accept: [type] } })] })).toEqual([])
     expect(issuesOf({ fields: [field({ type: 'file', rules: { accept: ['pdf', 3] } })] })).toEqual([
       { code: 'invalid_rule', field: 'fields.0.rules.accept.0' },
       { code: 'invalid_rule', field: 'fields.0.rules.accept.1' },
@@ -322,11 +343,46 @@ describe('checkDefinition', () => {
     ])
     const [only] = checkDefinition(
       {
-        fields: [field({ type: 'file', rules: { accept: ['IMAGE/PNG', 'image/png', 'text/*'] } })],
+        fields: [
+          field({ type: 'file', rules: { accept: ['IMAGE/PNG', 'image/png', 'text/plain'] } }),
+        ],
       },
       limits,
     ).fields
-    expect(only?.rules?.accept).toEqual(['image/png', 'text/*'])
+    expect(only?.rules?.accept).toEqual(['image/png', 'text/plain'])
+  })
+
+  it('refuses a definition whose largest answers would not fit the stored answers cap', () => {
+    const textarea = (n: number) =>
+      field({ name: `t${n}`, type: 'textarea', rules: { maxLength: 10_000 } })
+    // 6 × 10,000 code points × 4 bytes fits in 256 KB; 7 does not.
+    const six = { fields: Array.from({ length: 6 }, (_, n) => textarea(n)) }
+    const seven = { fields: Array.from({ length: 7 }, (_, n) => textarea(n)) }
+    expect(issuesOf(six)).toEqual([])
+    expect(largestAnswersBytes(checkDefinition(six, limits))).toBeLessThanOrEqual(MAX_ANSWERS_BYTES)
+    expect(issuesOf(seven)).toEqual([{ code: 'too_large', field: 'fields' }])
+    // A file field counts its largest descriptors; a checkbox a handful of bytes.
+    expect(
+      largestAnswersBytes(
+        checkDefinition({ fields: [field({ name: 'ok', type: 'checkbox' })] }, limits),
+      ),
+    ).toBeLessThan(20)
+    expect(
+      largestAnswersBytes(
+        checkDefinition(
+          {
+            fields: [
+              field({
+                name: 'cv',
+                type: 'file',
+                rules: { accept: ['application/pdf'], maxFiles: 5 },
+              }),
+            ],
+          },
+          limits,
+        ),
+      ),
+    ).toBeGreaterThan(5 * 1000)
   })
 
   it('never throws anything but a FormBuilderError, whatever it is given', () => {

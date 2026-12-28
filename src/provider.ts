@@ -1,15 +1,18 @@
 /**
  * `FormBuilderServiceProvider`: binds the form builder, serves its routes, registers its
- * screens, messages and the prune command (RFC-0040).
+ * screens, messages, notification and the prune command (RFC-0040).
  *
  * Connections used (integration map): container tokens (`PolicyRegistryToken`, `LoggerToken`,
- * `ClockToken`, `MessagesToken`, `StorageManagerToken`, `CacheToken`, `KeyringToken`, `NotificationManagerToken`,
- * `ScreenRegistryToken`, and its own `FormBuilderToken`), HTTP routes, the manifest's screens, a
- * console command and the installer.
+ * `ClockToken`, `IdGeneratorToken`, `MessagesToken`, `StorageManagerToken`, `CacheToken`,
+ * `KeyringToken`, `NotificationManagerToken`, `ScreenRegistryToken`, and its own
+ * `FormBuilderServiceToken`), HTTP routes, the manifest's screens, a console command and the
+ * installer.
+ *
+ * At boot it refuses (`form_builder_invalid_config`) a disk that isn't private (RFC-0040 §8) and
+ * an app without a keyring to key its rate-limit counters (§6.3): both would be quiet holes.
  *
  * @module
  */
-import { randomBytes } from 'node:crypto'
 import {
   type Application,
   CacheToken,
@@ -22,27 +25,30 @@ import {
 } from '@strutvane/framework'
 import {
   ClockToken,
+  IdGeneratorToken,
   LoggerToken,
   MessagesToken,
   ScreenRegistryToken,
 } from '@strutvane/framework/core'
 import { FormBuilder } from './builder.ts'
 import { pruneCommand } from './commands.ts'
+import { diskIsPrivate } from './disks.ts'
+import { FormBuilderError } from './errors.ts'
 import { type AdminHandlers, createAdminHandlers } from './http/admin.ts'
 import { createPublicHandlers, type PublicHandlers } from './http/public.ts'
 import { FORM_BUILDER_MESSAGES, FORM_BUILDER_MESSAGES_EN } from './messages.ts'
 import { TABLES } from './names.ts'
+import { submittedNotification } from './notify.ts'
 import { tableExists } from './orm.ts'
-import type { Limiter } from './ratelimit.ts'
-import { saltOf } from './ratelimit.ts'
+import type { CounterKey, Limiter } from './ratelimit.ts'
 import { FORM_BUILDER_PACKAGE, formBuilderScreens } from './screens.ts'
 import { FormService } from './service.ts'
 import { CONFIG_KEY, type FormBuilderSettings, resolveSettings } from './settings.ts'
 import { SubmissionService, tenantNow } from './submissions.ts'
-import { FormBuilderToken } from './tokens.ts'
+import { FormBuilderServiceToken } from './tokens.ts'
 
 export { FORM_BUILDER_TARGET } from './policy.ts'
-export { FormBuilderToken } from './tokens.ts'
+export { FormBuilderServiceToken } from './tokens.ts'
 
 /**
  * The provider. Listed in `bootstrap/providers.ts` by `node strut install:form-builder`.
@@ -54,6 +60,8 @@ export { FormBuilderToken } from './tokens.ts'
  */
 export class FormBuilderServiceProvider extends ServiceProvider {
   #settings: FormBuilderSettings | undefined
+  #secret: CounterKey | undefined
+  #notification: ReturnType<typeof submittedNotification> | undefined
 
   /** The resolved settings (after `register`). */
   get settings(): FormBuilderSettings | undefined {
@@ -66,14 +74,20 @@ export class FormBuilderServiceProvider extends ServiceProvider {
       repository.has(CONFIG_KEY) ? repository.get(CONFIG_KEY) : undefined,
     )
     this.#settings = settings
-    const forms = new FormService(settings)
+    const tenancy = tenancyOn(app)
+    const forms = new FormService(settings, {
+      tenancy,
+      ids: () => app.make(IdGeneratorToken)(),
+    })
+    const notification = submittedNotification(settings.notify.queue)
+    this.#notification = notification
     const submissions = new SubmissionService(forms, () => ({
       storage: app.make(StorageManagerToken),
       disk: settings.disk,
       tenant: tenantNow(),
     }))
     const builder = new FormBuilder(forms, submissions)
-    app.container.value(FormBuilderToken, builder)
+    app.container.value(FormBuilderServiceToken, builder)
     app.addMessages(FORM_BUILDER_MESSAGES_EN)
 
     if (settings.routes) {
@@ -83,7 +97,6 @@ export class FormBuilderServiceProvider extends ServiceProvider {
       let open: PublicHandlers | undefined
       let limiter: Limiter | undefined
       const logger = () => app.make(LoggerToken).child({ module: 'form-builder' })
-      const tenancy = tenancyOn(app)
       const adminReady = (): AdminHandlers => {
         admin ??= createAdminHandlers({
           builder,
@@ -104,11 +117,14 @@ export class FormBuilderServiceProvider extends ServiceProvider {
               limiter = new RateLimiter(app.make(CacheToken).store())
             return limiter
           },
-          salt: rateLimitSalt(app),
+          // Derived at boot (refused there when missing): never a fallback key.
+          secret: this.#secret ?? counterKey(app),
+          trustedOrigins: trustedOrigins(app),
           notifications: () =>
             app.container.has(NotificationManagerToken)
               ? app.make(NotificationManagerToken)
               : undefined,
+          notification,
           thanks: () =>
             app.container.has(MessagesToken)
               ? app.make(MessagesToken).format('form-builder.submit.thanks')
@@ -175,17 +191,21 @@ export class FormBuilderServiceProvider extends ServiceProvider {
           table,
           hint: 'Run node strut migrate (node strut install:form-builder writes the migration).',
         })
-    if (diskLooksPublic(app, settings.disk))
-      logger.warn('form-builder: the upload disk looks public', {
-        disk: settings.disk,
-        hint: 'Submissions hold personal data: set disk in config/form-builder.ts to a private disk.',
-      })
+    checkDisk(app, settings.disk)
+    this.#secret = counterKey(app)
+    if (this.#notification !== undefined && app.container.has(NotificationManagerToken))
+      // So a queue worker of this app can render a queued submission mail.
+      app.make(NotificationManagerToken).register(this.#notification)
     if (settings.screens && settings.routes && app.container.has(ScreenRegistryToken)) {
       const screens = app.make(ScreenRegistryToken).for(FORM_BUILDER_PACKAGE)
       for (const registration of formBuilderScreens(
-        settings.path,
+        {
+          path: settings.path,
+          uiPath: settings.uiPath,
+          permission: settings.viewPermission,
+          tenancy: tenancyOn(app),
+        },
         () => app.make(PolicyRegistryToken),
-        tenancyOn(app),
       ))
         screens.add(registration)
     }
@@ -195,21 +215,74 @@ export class FormBuilderServiceProvider extends ServiceProvider {
 export default FormBuilderServiceProvider
 
 /**
- * The salt of the rate limiter's address hashes: derived through the app's keyring (its own
- * purpose, so it is never the key itself). Without a keyring (no `APP_KEY`), a random salt for
- * this process: counters still work, and the hashes can't be reversed with a known salt.
+ * The key of the rate-limit counters: 32 bytes the app's keyring derives for
+ * `form-builder.rate-limit` (its own purpose, so never the app key itself). Required: every
+ * process sharing the cache must count the same buckets, and the hashes must not be reversible
+ * with a known key, so there is no per-process fallback (RFC-0040 §6.3).
  *
+ * @throws FormBuilderError `form_builder_invalid_config` without a usable keyring
  * @example
- * rateLimitSalt(app)
+ * counterKey(app)
  */
-export function rateLimitSalt(app: Application): string {
+export function counterKey(app: Application): CounterKey {
   try {
     if (app.container.has(KeyringToken))
-      return saltOf(app.make(KeyringToken).derive('form-builder.rate-limit').toString('hex'))
-  } catch {
-    // No usable key: fall through to a per-process salt.
+      return app.make(KeyringToken).derive('form-builder.rate-limit')
+  } catch (error) {
+    throw new FormBuilderError('form_builder_invalid_config', {
+      message:
+        'The form builder keys its rate-limit counters with the app keyring, which could not derive a key. Set APP_KEY (node strut key:generate).',
+      hint: error instanceof Error ? error.name : 'Set APP_KEY.',
+    })
   }
-  return saltOf(randomBytes(32).toString('hex'))
+  throw new FormBuilderError('form_builder_invalid_config', {
+    message:
+      'The form builder keys its rate-limit counters with the app keyring (KeyringToken), which is not bound. Set APP_KEY (node strut key:generate).',
+  })
+}
+
+/**
+ * The app's own origin from `config/app.ts` `url` (`APP_URL`), for the public same-origin check:
+ * behind a proxy that rewrites `Host` the request alone names another origin. Empty when unset or
+ * not a URL.
+ *
+ * @example
+ * trustedOrigins(app) // ['https://crm.example.com']
+ */
+export function trustedOrigins(app: Application): readonly string[] {
+  const repository = app.configRepository
+  const config = repository.has('app') ? repository.get('app') : undefined
+  const url =
+    typeof config === 'object' && config !== null ? (config as { url?: unknown }).url : undefined
+  if (typeof url !== 'string') return []
+  try {
+    return [new URL(url).origin]
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Refuse a disk that isn't declared, or isn't private (RFC-0040 §8): uploaded answers are
+ * personal data, served to staff only after a policy check.
+ *
+ * @throws FormBuilderError `form_builder_invalid_config`, naming `disk`
+ * @example
+ * checkDisk(app, 'local')
+ */
+export function checkDisk(app: Application, disk: string): void {
+  const storage = app.make(StorageManagerToken)
+  if (!storage.names().includes(disk))
+    throw new FormBuilderError('form_builder_invalid_config', {
+      message: `config/form-builder.ts: disk must name a disk from config/filesystems.ts (one of: ${storage.names().join(', ')}).`,
+    })
+  const repository = app.configRepository
+  const filesystems = repository.has('filesystems') ? repository.get('filesystems') : undefined
+  if (!diskIsPrivate(storage, disk, { basePath: app.basePath, filesystems }))
+    throw new FormBuilderError('form_builder_invalid_config', {
+      message:
+        'config/form-builder.ts: disk must be a private disk declared in config/filesystems.ts (no url, not public, not served under public/ or a storage:link folder); uploaded answers are personal data.',
+    })
 }
 
 /**
@@ -225,27 +298,5 @@ export function tenancyOn(app: Application): boolean {
     typeof tenancy === 'object' &&
     tenancy !== null &&
     (tenancy as { readonly enabled?: unknown }).enabled === true
-  )
-}
-
-/**
- * Is the disk named `public`, or configured with public visibility or a public URL? A heuristic
- * for a boot warning only (RFC-0040 §14 Q4); files are always written `private`.
- */
-function diskLooksPublic(app: Application, disk: string): boolean {
-  if (disk === 'public') return true
-  const repository = app.configRepository
-  const files: unknown = repository.has('filesystems') ? repository.get('filesystems') : undefined
-  if (typeof files !== 'object' || files === null) return false
-  const disks = (files as { readonly disks?: unknown }).disks
-  if (typeof disks !== 'object' || disks === null || !Object.hasOwn(disks, disk)) return false
-  const entry: unknown = (disks as Readonly<Record<string, unknown>>)[disk]
-  if (typeof entry !== 'object' || entry === null) return false
-  const { visibility, public: exposed } = entry as {
-    readonly visibility?: unknown
-    readonly public?: unknown
-  }
-  return (
-    visibility === 'public' || exposed === true || (typeof exposed === 'object' && exposed !== null)
   )
 }

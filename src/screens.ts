@@ -3,8 +3,11 @@
  * submissions list, both read-only `table-timeline` screens over this package's own API.
  *
  * Labels are catalog keys (`form-builder.*`, see `messages.ts`). A screen shows only to someone
- * with the `form-builder.manage` permission whom the `FormBuilder` policy allows `viewAny`; the
- * API checks every request again, so a screen is a convenience, never the access control.
+ * with the `form_builder.view` permission (config `permissions.view`) whom the `FormBuilder`
+ * policy allows `viewAny`; the API checks every request again, so a screen is a convenience,
+ * never the access control. Paths live under `uiPath` (default `/form-builder`), never `/forms`:
+ * RFC-0016 §3.4 stops the boot when a screen path meets a resource's UI path, and `forms` is a
+ * common table name.
  * Editing a form's fields needs an editor screen type the framework doesn't have yet (RFC-0040
  * §11 gap 1): until then, forms are designed through the JSON API.
  *
@@ -28,8 +31,8 @@ export const FORM_BUILDER_PACKAGE = '@strutvane/form-builder'
 export const FORMS_SCREEN_ID = 'form-builder'
 export const SUBMISSIONS_SCREEN_ID = 'form-builder.submissions'
 
-/** The permission a screen needs (besides the policy's `viewAny`). */
-export const SCREEN_PERMISSION = 'form-builder.manage'
+/** The default permission a screen needs (besides the policy's `viewAny`). */
+export const SCREEN_PERMISSION = 'form_builder.view'
 
 function t(key: string): ScreenText {
   return { key }
@@ -39,14 +42,14 @@ function t(key: string): ScreenText {
  * The forms screen.
  *
  * @example
- * formsScreen('/api/_forms').list.endpoint // '/api/_forms'
+ * formsScreen('/api/_forms', '/form-builder').list.endpoint // '/api/_forms'
  */
-export function formsScreen(path: string): TableTimelineScreen<ScreenText> {
+export function formsScreen(path: string, uiPath: string): TableTimelineScreen<ScreenText> {
   return {
     id: FORMS_SCREEN_ID,
     type: 'table-timeline',
     typeVersion: 1,
-    path: '/forms',
+    path: uiPath,
     title: t('form-builder.screen.title'),
     description: t('form-builder.screen.description'),
     nav: { group: t('form-builder.screen.group'), icon: 'clipboard-list', order: 30 },
@@ -101,14 +104,14 @@ export function formsScreen(path: string): TableTimelineScreen<ScreenText> {
  * The submissions screen.
  *
  * @example
- * submissionsScreen('/api/_forms').list.endpoint // '/api/_forms/submissions'
+ * submissionsScreen('/api/_forms', '/form-builder').list.endpoint // '/api/_forms/submissions'
  */
-export function submissionsScreen(path: string): TableTimelineScreen<ScreenText> {
+export function submissionsScreen(path: string, uiPath: string): TableTimelineScreen<ScreenText> {
   return {
     id: SUBMISSIONS_SCREEN_ID,
     type: 'table-timeline',
     typeVersion: 1,
-    path: '/forms/submissions',
+    path: `${uiPath}/submissions`,
     title: t('form-builder.submissions.title'),
     description: t('form-builder.submissions.description'),
     nav: { group: t('form-builder.screen.group'), icon: 'inbox', order: 31 },
@@ -126,7 +129,7 @@ export function submissionsScreen(path: string): TableTimelineScreen<ScreenText>
       { key: 'formId', label: t('form-builder.column.form'), format: 'id' },
       { key: 'version', label: t('form-builder.column.version'), format: 'number' },
     ],
-    filters: [{ kind: 'text', param: 'form', label: t('form-builder.filter.form'), maxLength: 15 }],
+    filters: [{ kind: 'text', param: 'form', label: t('form-builder.filter.form'), maxLength: 36 }],
     detail: {
       endpoint: `${path}/submissions/{id}`,
       fields: [
@@ -139,21 +142,37 @@ export function submissionsScreen(path: string): TableTimelineScreen<ScreenText>
 }
 
 /**
+ * Where the screens go and who sees them.
+ *
+ * @example
+ * const options: ScreenOptions = { path: '/api/_forms', uiPath: '/form-builder', permission: 'form_builder.view', tenancy: true }
+ */
+export interface ScreenOptions {
+  /** The API path (config `path`). */
+  readonly path: string
+  /** The UI path (config `uiPath`). */
+  readonly uiPath: string
+  /** The permission (config `permissions.view`; always `<scope>.<name>`). */
+  readonly permission: `${string}.${string}`
+  readonly tenancy: boolean
+}
+
+/**
  * Both registrations.
  *
  * @example
- * for (const registration of formBuilderScreens(path, () => policies, true)) screens.add(registration)
+ * for (const registration of formBuilderScreens(options, () => policies)) screens.add(registration)
  */
 export function formBuilderScreens(
-  path: string,
+  options: ScreenOptions,
   policies: () => PolicyRegistry,
-  tenancy: boolean,
 ): ScreenRegistration[] {
+  const { path, uiPath, permission, tenancy } = options
   const visible = (context: ScreenVisibilityContext): Promise<boolean> =>
     mayForm(policies(), 'viewAny', context.actor)
   const audience = tenancy ? 'tenant' : 'any'
   return [
-    { screen: formsScreen(path), permission: SCREEN_PERMISSION, visible, audience },
-    { screen: submissionsScreen(path), permission: SCREEN_PERMISSION, visible, audience },
+    { screen: formsScreen(path, uiPath), permission, visible, audience },
+    { screen: submissionsScreen(path, uiPath), permission, visible, audience },
   ]
 }
