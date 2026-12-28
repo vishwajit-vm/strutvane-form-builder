@@ -14,8 +14,10 @@ Branch: `feat/form-builder-0.1` (from `origin/main`, which held only README and 
 ## Half-done
 - Nothing in code.
 
+- Gate 3x green at 3b33901 (lane a, 29 Dec 00:21–00:25 IST): 142 passed each run, coverage 95.47 / 89.40 / 97.64 / 97.02. PR #1 opened (held until RFC-0040 is accepted); GitHub CI green except macOS, which was cancelled without a runner and re-run.
+
 ## Next
-- Gate 3x (lane a), then the PR (held until RFC-0040 is accepted).
+- Once RFC-0040 is accepted: merge PR #1, then the npm trusted publisher and `RELEASE_ENABLED` (the lead), then the version PR.
 - 0.2: key rotation (`POST /{form}/rotate-key`), verified notify addresses, queued mail after commit, a CAPTCHA / proof-of-work hook, erasure lookup by submitter.
 
 ## How to verify
