@@ -149,55 +149,64 @@ export function createPublicHandlers(options: PublicHandlerOptions): PublicHandl
       ),
 
     submit: (ctx) =>
-      boundary(logger, 'public.submit', async () => {
-        const key = ctx.param('key')
-        if (!isPublicKey(key)) return problem('form_builder_not_found')
-        const limiter = options.limiter()
-        if (limiter === undefined) {
-          if (!warnedNoCache)
-            logger.warn('form-builder: no cache is bound, so submissions can not be rate limited', {
-              hint: 'Configure a cache store (config/cache.ts); public submissions are refused until then.',
-            })
-          warnedNoCache = true
-          return problem('form_builder_unavailable')
-        }
-        const limits = settings.rateLimit
-        // Before the key is resolved or the body read, and with no link key in the counter:
-        // made-up links are limited like real ones and can't each start fresh counters.
-        await countAddress(limiter, limits, options.salt, ctx.ip)
-        return open(ctx, async (form, live) => {
-          const formRef = `${currentTenant() ?? ''}:${String(form['id'])}`
-          await countForm(limiter, limits, options.salt, ctx.ip, formRef)
-          parseNoQuery(ctx.query)
-          const formSettings = storedSettings(form['settings'])
-          const thanks = formSettings.successMessage ?? options.thanks()
-          const accepted = (): Response => json(201, { data: { received: true, message: thanks } })
-          const input = await readAnswers(ctx, live.definition, settings.maxFileSize)
-          try {
-            if (isPlainObject(input.values) && isFilled(input.values[settings.honeypot])) {
-              logger.info('form-builder: honeypot caught a submission', {
-                form: Number(form['id']),
-              })
-              return accepted()
-            }
-            const result = live.validator.check(input.values)
-            if (!result.ok) throw invalid(result.issues)
-            // The form's own budget counts accepted answers only, so junk can't lock it.
-            await countAccepted(limiter, limits, options.salt, formRef)
-            const submitter =
-              form['access'] === 'members' && ctx.user !== null ? actorIdOf(ctx.user) : null
-            const id = await submissions.submit(form, live, result.value, submitter)
-            logger.info('form-builder: submission received', {
-              form: Number(form['id']),
-              submission: id,
-            })
-            await notify(limiter, form, formSettings.notify, id)
-            return accepted()
-          } finally {
-            await input.cleanup()
+      boundary(
+        logger,
+        'public.submit',
+        async () => {
+          const key = ctx.param('key')
+          if (!isPublicKey(key)) return problem('form_builder_not_found')
+          const limiter = options.limiter()
+          if (limiter === undefined) {
+            if (!warnedNoCache)
+              logger.warn(
+                'form-builder: no cache is bound, so submissions can not be rate limited',
+                {
+                  hint: 'Configure a cache store (config/cache.ts); public submissions are refused until then.',
+                },
+              )
+            warnedNoCache = true
+            return problem('form_builder_unavailable')
           }
-        })
-      }),
+          const limits = settings.rateLimit
+          // Before the key is resolved or the body read, and with no link key in the counter:
+          // made-up links are limited like real ones and can't each start fresh counters.
+          await countAddress(limiter, limits, options.salt, ctx.ip)
+          return open(ctx, async (form, live) => {
+            const formRef = `${currentTenant() ?? ''}:${String(form['id'])}`
+            await countForm(limiter, limits, options.salt, ctx.ip, formRef)
+            parseNoQuery(ctx.query)
+            const formSettings = storedSettings(form['settings'])
+            const thanks = formSettings.successMessage ?? options.thanks()
+            const accepted = (): Response =>
+              json(201, { data: { received: true, message: thanks } })
+            const input = await readAnswers(ctx, live.definition, settings.maxFileSize)
+            try {
+              if (isPlainObject(input.values) && isFilled(input.values[settings.honeypot])) {
+                logger.info('form-builder: honeypot caught a submission', {
+                  form: Number(form['id']),
+                })
+                return accepted()
+              }
+              const result = live.validator.check(input.values)
+              if (!result.ok) throw invalid(result.issues)
+              // The form's own budget counts accepted answers only, so junk can't lock it.
+              await countAccepted(limiter, limits, options.salt, formRef)
+              const submitter =
+                form['access'] === 'members' && ctx.user !== null ? actorIdOf(ctx.user) : null
+              const id = await submissions.submit(form, live, result.value, submitter)
+              logger.info('form-builder: submission received', {
+                form: Number(form['id']),
+                submission: id,
+              })
+              await notify(limiter, form, formSettings.notify, id)
+              return accepted()
+            } finally {
+              await input.cleanup()
+            }
+          })
+        },
+        ctx.request,
+      ),
   }
 
   async function notify(

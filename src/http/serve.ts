@@ -8,6 +8,8 @@
  * - Anything else is logged by name and code only (never a message, which may hold data) and
  *   answered `503 form_builder_unavailable`: a missing table or a database outage never leaks
  *   SQL or a stack trace.
+ * - A request body the handler never read (an early 401, 404 or 429) is cancelled, so the
+ *   server can discard the rest instead of leaving it half-read.
  *
  * @module
  */
@@ -16,15 +18,17 @@ import { isFormBuilderError, isTenantRequired } from '../errors.ts'
 import { problem, problemFrom } from './respond.ts'
 
 /**
- * Run `work`, mapping every failure to a problem.
+ * Run `work`, mapping every failure to a problem. With `request`, a body `work` left unread is
+ * cancelled once it is done (see {@link releaseBody}).
  *
  * @example
- * return boundary(logger, 'list', () => work())
+ * return boundary(logger, 'list', () => work(), ctx.request)
  */
 export async function boundary(
   logger: Logger,
   action: string,
   work: () => Promise<Response>,
+  request?: Request,
 ): Promise<Response> {
   try {
     return await work()
@@ -38,6 +42,26 @@ export async function boundary(
       code: errorCode(error),
     })
     return problem('form_builder_unavailable')
+  } finally {
+    if (request !== undefined) await releaseBody(request)
+  }
+}
+
+/**
+ * Cancel a request body nobody has started reading. A stream a reader holds (the multipart
+ * parser, which cancels on its own limits) or one already read is left alone; a failing cancel
+ * is ignored, since the response is already decided.
+ *
+ * @example
+ * await releaseBody(ctx.request)
+ */
+export async function releaseBody(request: Request): Promise<void> {
+  const body = request.body
+  if (body === null || body.locked || request.bodyUsed) return
+  try {
+    await body.cancel()
+  } catch {
+    // Nothing to do: the stream is gone either way.
   }
 }
 

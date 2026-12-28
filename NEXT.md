@@ -16,6 +16,8 @@ Branch: `feat/form-builder-0.1` (from `origin/main`, which held only README and 
 
 - Gate 3x green at 3b33901 (lane a, 29 Dec 00:21–00:25 IST): 142 passed each run, coverage 95.47 / 89.40 / 97.64 / 97.02. PR #1 opened (held until RFC-0040 is accepted); GitHub CI green except macOS, which was cancelled without a runner and re-run.
 
+- A coordinator gate run reported an unhandled ERR_INVALID_STATE after the upload tests. Cause: Node's fetch raises it inside its own FormData body stream when a consumer cancels that stream, which the multipart parser rightly does on an over-limit upload. It happens only with live FormData request bodies (tests); the production server feeds the parser its own cancel-safe stream. The test helper now encodes forms to bytes first. Handlers also cancel a body they never read (an early 401/404/429). `test/body.test.ts` runs the rejection paths many times with an unhandled-rejection probe; with the old helper it fails.
+
 ## Next
 - Once RFC-0040 is accepted: merge PR #1, then the npm trusted publisher and `RELEASE_ENABLED` (the lead), then the version PR.
 - 0.2: key rotation (`POST /{form}/rotate-key`), verified notify addresses, queued mail after commit, a CAPTCHA / proof-of-work hook, erasure lookup by submitter.

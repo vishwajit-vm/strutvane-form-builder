@@ -327,13 +327,23 @@ export async function formsApp(options: FormsAppOptions = {}): Promise<FormsApp>
   cleanups.push(async () => {
     await app.shutdown()
   })
-  const call: FormsApp['call'] = (method, path, init = {}) => {
+  const call: FormsApp['call'] = async (method, path, init = {}) => {
     const { actor: who = null, body, raw } = init
-    const text = raw ?? (body === undefined ? undefined : JSON.stringify(body))
-    const headers: Record<string, string> = {
-      ...(raw === undefined && body !== undefined ? { 'content-type': 'application/json' } : {}),
-      ...init.headers,
+    let text: string | Uint8Array | undefined = typeof raw === 'string' ? raw : undefined
+    const headers: Record<string, string> = {}
+    if (raw instanceof FormData) {
+      // Encode the form to bytes first. A Request whose body is a live FormData stream raises an
+      // unhandled ERR_INVALID_STATE inside Node's fetch when a consumer cancels it (as the
+      // multipart parser rightly does on an over-limit upload): a Node issue, not this package's.
+      // The production server feeds the parser its own cancel-safe stream.
+      const encoded = new Response(raw)
+      headers['content-type'] = encoded.headers.get('content-type') ?? ''
+      text = new Uint8Array(await encoded.arrayBuffer())
+    } else if (raw === undefined && body !== undefined) {
+      text = JSON.stringify(body)
+      headers['content-type'] = 'application/json'
     }
+    Object.assign(headers, init.headers)
     return app.handle(
       new Request(`http://localhost${path}`, {
         method,

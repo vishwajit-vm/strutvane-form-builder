@@ -78,17 +78,22 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
       work: (ctx: HttpContext, user: AuthUser, registry: PolicyRegistry) => Promise<Response>,
     ): Handler =>
     (ctx) =>
-      boundary(logger, action, async () => {
-        if (ctx.user === null) {
-          // RFC 9110 §15.5.2: a 401 names the scheme; the framework's own 401s say Bearer too.
-          const response = problem('form_builder_unauthenticated')
-          response.headers.set('www-authenticate', 'Bearer')
-          return response
-        }
-        if (options.tenancy && currentTenant() === undefined)
-          return problem('form_builder_tenant_required')
-        return work(ctx, ctx.user, options.policies())
-      })
+      boundary(
+        logger,
+        action,
+        async () => {
+          if (ctx.user === null) {
+            // RFC 9110 §15.5.2: a 401 names the scheme; the framework's own 401s say Bearer too.
+            const response = problem('form_builder_unauthenticated')
+            response.headers.set('www-authenticate', 'Bearer')
+            return response
+          }
+          if (options.tenancy && currentTenant() === undefined)
+            return problem('form_builder_tenant_required')
+          return work(ctx, ctx.user, options.policies())
+        },
+        ctx.request,
+      )
 
   /** The form of `{form}` if it exists and may be viewed, else the same 404. */
   const visibleForm = async (
