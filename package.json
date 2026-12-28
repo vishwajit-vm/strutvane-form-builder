@@ -1,0 +1,181 @@
+{
+  "name": "@strutvane/form-builder",
+  "version": "0.0.0",
+  "description": "Admin-designed forms for Strutvane apps: versioned definitions, server-side validation compiled to Standard Schema, public and members-only submission endpoints, per-tenant submissions with uploads, CSV export, notifications, spam protection and retention.",
+  "keywords": [
+    "strutvane",
+    "forms",
+    "form-builder",
+    "survey",
+    "submissions",
+    "standard-schema"
+  ],
+  "homepage": "https://github.com/vishwajit-vm/strutvane-form-builder#readme",
+  "bugs": {
+    "url": "https://github.com/vishwajit-vm/strutvane-form-builder/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vishwajit-vm/strutvane-form-builder.git"
+  },
+  "license": "MIT",
+  "author": "Vishwajit Mall",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    },
+    "./provider": {
+      "types": "./dist/provider.d.mts",
+      "default": "./dist/provider.mjs"
+    },
+    "./installer": {
+      "types": "./dist/installer.d.mts",
+      "default": "./dist/installer.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24.3"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "npm",
+      "version": ">=11.19.0",
+      "onFail": "error"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "build": "tsdown",
+    "ci": "biome check . && tsc --noEmit && vitest run --coverage && tsdown",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "release": "changeset publish",
+    "test:perf": "vitest run --config vitest.perf.config.ts"
+  },
+  "peerDependencies": {
+    "@strutvane/framework": "^0.5.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.7",
+    "@changesets/cli": "3.0.3",
+    "@electric-sql/pglite": "0.5.16",
+    "@strutvane/framework": "0.5.8",
+    "@types/node": "24.19.2",
+    "@vitest/coverage-v8": "5.1.0",
+    "fast-check": "4.10.2",
+    "tsdown": "0.23.7",
+    "typescript": "6.0.3",
+    "vitest": "5.1.0"
+  },
+  "strutvane": {
+    "manifestVersion": 1,
+    "id": "form-builder",
+    "displayName": "Form builder",
+    "description": "Forms your admins design, with checked answers, uploads, CSV export and retention",
+    "category": "content",
+    "tags": [
+      "forms",
+      "surveys",
+      "submissions"
+    ],
+    "kind": "package",
+    "docs": "https://github.com/vishwajit-vm/strutvane-form-builder#readme",
+    "framework": "^0.5.0",
+    "compat": "^0.5.0",
+    "installer": "./dist/installer.mjs",
+    "installs": {
+      "config": [
+        "config/form-builder.ts"
+      ],
+      "env": [],
+      "migrations": [
+        "create_form_builder_tables"
+      ],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/api/_forms"
+        },
+        {
+          "method": "POST",
+          "path": "/api/_forms"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_forms/submissions"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_forms/submissions/{submission}"
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/_forms/submissions/{submission}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_forms/submissions/{submission}/files/{field}/{index}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_forms/public/{key}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/_forms/public/{key}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_forms/{form}"
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/_forms/{form}"
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/_forms/{form}"
+        },
+        {
+          "method": "POST",
+          "path": "/api/_forms/{form}/publish"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_forms/{form}/versions/{version}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/_forms/{form}/export"
+        }
+      ],
+      "providers": [
+        "@strutvane/form-builder/provider"
+      ]
+    }
+  },
+  "allowScripts": {
+    "esbuild@0.18.20": true,
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true,
+    "fsevents@2.3.3": false
+  }
+}

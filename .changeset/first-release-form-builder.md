@@ -1,0 +1,5 @@
+---
+"@strutvane/form-builder": minor
+---
+
+First release of `@strutvane/form-builder` for `@strutvane/framework` 0.5 (RFC-0040). Admins design forms with nine field types (text, textarea, number, email, select, multiselect, checkbox, date, file) and publish them as immutable versions; every submission keeps the version it was made with. Answers are validated on the server by a Standard Schema V1 validator compiled from the definition. Forms are public (a link with an unguessable key) or members-only; submissions are stored per tenant (row-level security on PostgreSQL), listed and shown through a policy-checked JSON API and two admin screens, exported as formula-safe CSV, deleted one by one or pruned after a retention period (`node strut form-builder:prune`). Uploads go through the framework's streaming multipart parser and are judged by their sniffed type. A honeypot and per-address and per-form rate limits keep spam out; notification mails name the form, never the answers. `node strut install:form-builder` writes the config, the deny-by-default policy, the migration and the provider.
