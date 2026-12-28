@@ -8,6 +8,7 @@
  *
  * @module
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { AuthUser, HttpContext, PolicyRegistry } from '@strutvane/framework'
 import type { Logger } from '@strutvane/framework/contracts'
 import { currentTenant } from '@strutvane/framework/database'
@@ -188,14 +189,16 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
       const max = forms.settings.exportMaxRows
       const total = await submissions.count(formId)
       const truncated = total > max
-      const tenant = currentTenant() ?? null
       logger.info('form-builder: export', {
         form: formId,
         rows: Math.min(total, max),
         actor: actorIdOf(user),
       })
       const encoder = new TextEncoder()
-      const batches = submissions.batches(formId, max, tenant)
+      const batches = submissions.batches(formId, max)
+      // The stream is pulled after the handler returned, outside the request's async context:
+      // each read runs in a snapshot of it (the app's connection and the tenant come from there).
+      const inRequest = AsyncLocalStorage.snapshot()
       let started = false
       const stream = new ReadableStream<Uint8Array>({
         pull: async (controller) => {
@@ -209,7 +212,7 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
               )
               return
             }
-            const next = await batches.next()
+            const next = await inRequest(() => batches.next())
             if (next.done === true) {
               controller.close()
               return
@@ -237,7 +240,7 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
           }
         },
         cancel: async () => {
-          await batches.return(undefined)
+          await inRequest(() => batches.return(undefined))
         },
       })
       return attachment(
@@ -291,7 +294,11 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
       const field = ctx.param('field')
       const index = ctx.param('index')
       const answers = isPlainObject(row['answers']) ? row['answers'] : {}
-      if (!FIELD_NAME.test(field) || !/^[0-9]{1,2}$/.test(index) || !Object.hasOwn(answers, field))
+      if (
+        !FIELD_NAME.test(field) ||
+        !/^(?:0|[1-9][0-9]?)$/.test(index) ||
+        !Object.hasOwn(answers, field)
+      )
         return problem('form_builder_not_found')
       const file = filesOf(answers[field])[Number(index)]
       if (file === undefined) return problem('form_builder_not_found')

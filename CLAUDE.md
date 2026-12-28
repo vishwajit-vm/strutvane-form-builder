@@ -21,4 +21,12 @@ Admin-designed forms for Strutvane apps: versioned definitions (draft → publis
 
 ## Boundaries (non-negotiable)
 
-- Connections used: container tokens (`PolicyRegistryToken`, `LoggerToken`, `ClockToken`, `StorageManagerToken`, `CacheToken`, `NotificationManagerToken`, `ScreenRegistryToken`; its own `FormServiceToken`), HTTP routes (`app.addRoutes`), the manifest's screens (RFC-0016), a console command, the installer.
+- Connections used: container tokens (`PolicyRegistryToken`, `LoggerToken`, `ClockToken`, `StorageManagerToken`, `CacheToken`, `NotificationManagerToken`, `ScreenRegistryToken`; its own `FormBuilderToken`), HTTP routes (`app.addRoutes`), the manifest's screens (RFC-0016), a console command, the installer.
+
+## Code map
+
+- `src/definition.ts` + `src/validator.ts`: field definitions and the compiled Standard Schema validator. `src/input.ts`: create/change bodies.
+- `src/service.ts` (forms, versions, links), `src/submissions.ts` (answers, export batches, prune), `src/builder.ts` (the app-facing API, `forms()`).
+- `src/http/`: admin and public handlers; `src/uploads.ts`, `src/csv.ts`, `src/ratelimit.ts`, `src/notify.ts`, `src/screens.ts`.
+- `src/provider.ts`, `src/installer.ts`, `src/install/stubs.ts`, `src/commands.ts`.
+- Tests boot a real Application (`test/helpers/app.ts`) on SQLite or PGlite; `test/tenancy.test.ts` runs RLS as a non-owner role.

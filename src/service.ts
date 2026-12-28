@@ -33,7 +33,7 @@ import { idOf } from './names.ts'
 import { type FormModels, models, type Row } from './orm.ts'
 import { keysetPage, type Page } from './page.ts'
 import type { FormSubject } from './policy.ts'
-import type { FormBuilderSettings } from './settings.ts'
+import { type FormBuilderSettings, MAX_MAX_FILE_SIZE } from './settings.ts'
 import { compileForm, type FormValidator } from './validator.ts'
 
 /**
@@ -481,5 +481,5 @@ function maxStoredFileSize(value: unknown): number {
       : undefined
     if (typeof size === 'number' && Number.isSafeInteger(size) && size > max) max = size
   }
-  return Math.min(max, 25 * 1024 * 1024)
+  return Math.min(max, MAX_MAX_FILE_SIZE)
 }

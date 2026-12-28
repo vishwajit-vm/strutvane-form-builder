@@ -256,16 +256,15 @@ export class SubmissionService {
   }
 
   /**
-   * One form's submissions oldest first, in batches, at most `max` rows. Each batch runs in
-   * `tenant` (the export streams after the handler returned, outside the request's context).
+   * One form's submissions oldest first, in batches, at most `max` rows. Each `next()` runs in
+   * its caller's async context (the export pulls inside a snapshot of the request's).
    *
    * @example
-   * for await (const rows of submissions.batches(3, 50_000, tenant)) …
+   * for await (const rows of submissions.batches(3, 50_000)) …
    */
   async *batches(
     formId: number,
     max: number,
-    tenant: string | null,
   ): AsyncGenerator<readonly { readonly row: Row; readonly version: number }[]> {
     const { submissions, versions } = this.#forms.models
     const numbers = new Map<number, number>()
@@ -293,7 +292,7 @@ export class SubmissionService {
         }
         return out
       }
-      const rows = tenant === null ? await read() : await runWithTenant(tenant, read)
+      const rows = await read()
       if (rows.length === 0) return
       const last = rows.at(-1)
       after = last === undefined ? after : Number(last.row['id'])
