@@ -212,15 +212,16 @@ export class SubmissionService {
   }
 
   /**
-   * Delete one submission and its files.
+   * Delete one submission and its files. Returns the number of files the disk refused to delete
+   * (the caller logs it: they stay as orphans holding personal data).
    *
    * @example
-   * await submissions.delete(row)
+   * const failed = await submissions.delete(row)
    */
-  async delete(row: Row): Promise<void> {
+  async delete(row: Row): Promise<number> {
     const keys = fileKeysOf(row['answers'])
     await row.delete()
-    await deleteFiles(this.#place(), keys)
+    return (await deleteFiles(this.#place(), keys)).length
   }
 
   /**

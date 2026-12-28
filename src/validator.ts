@@ -111,6 +111,11 @@ export const VALIDATOR_VENDOR = 'strutvane-form-builder'
 /** The longest email address accepted (RFC 5321 path limit). */
 export const MAX_EMAIL = 254
 
+/** How many UTF-16 units per allowed character a raw answer may have before NFC and trimming. */
+const RAW_SLACK = 4
+/** Extra raw units allowed for surrounding whitespace. */
+const RAW_PADDING = 64
+
 const LOCAL_PART = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+$/
 const DOMAIN_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
 const TLD = /^[A-Za-z]{2,63}$/
@@ -191,11 +196,18 @@ function answerOf<TFile extends FileLike>(
       if (raw === undefined || raw === null) return missing()
       if (typeof raw !== 'string') return wrong()
       const multiline = field.type === 'textarea'
+      const max = rules.maxLength ?? TEXT_LIMITS[field.type].default
+      // Refuse far-too-long input before the per-character scan and NFC: their cost grows with
+      // the raw length. The slack (4x, plus room for padding) keeps decomposed text that NFC
+      // shrinks back under the limit from being refused here.
+      if (raw.length > max * RAW_SLACK + RAW_PADDING) {
+        issues.push(issue(at, 'too_long', { max }, label))
+        return null
+      }
       if (hasForbiddenCharacters(raw, { multiline })) return wrong('invalid_characters')
       const value = raw.normalize('NFC').trim()
       if (value === '') return missing()
       const length = codePoints(value)
-      const max = rules.maxLength ?? TEXT_LIMITS[field.type].default
       if (length > max) {
         issues.push(issue(at, 'too_long', { max }, label))
         return null

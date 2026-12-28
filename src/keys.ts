@@ -7,7 +7,7 @@
  *
  * @module
  */
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { PUBLIC_KEY } from './names.ts'
 
 /**
@@ -28,4 +28,19 @@ export function newPublicKey(): string {
  */
 export function isPublicKey(text: string): boolean {
   return PUBLIC_KEY.test(text)
+}
+
+/**
+ * The SHA-256 of a key, as 43 characters of base64url: what the global link table stores.
+ *
+ * The link table has no row-level security (a guest has no team yet), so it never holds the key
+ * itself: a read of that table (another package's raw SQL, a dump) can't be turned into working
+ * submit links. No salt is needed: a key carries 128 random bits, so a hash can't be reversed by
+ * trying keys.
+ *
+ * @example
+ * keyHash('q3Jk9w0f2Zb8LmX1vYc7Aa') // 43 characters
+ */
+export function keyHash(key: string): string {
+  return createHash('sha256').update(key).digest('base64url')
 }

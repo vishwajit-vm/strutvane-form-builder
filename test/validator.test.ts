@@ -143,6 +143,18 @@ describe('compileForm', () => {
     expect(codes({ ...minimal, name: 'a\u0000b' })).toEqual({ name: 'invalid_characters' })
     expect(codes({ ...minimal, name: 'a\nb' })).toEqual({ name: 'invalid_characters' })
     expect(codes({ ...minimal, bio: 'x'.repeat(5001) })).toEqual({ bio: 'too_long' })
+    // Far too long: refused before the character scan, whatever it holds.
+    expect(codes({ ...minimal, bio: `${'\u0000'.repeat(25_000)}` })).toEqual({ bio: 'too_long' })
+    // Decomposed text that NFC brings back under the limit is still accepted.
+    const decomposed = 'e\u0301'.repeat(10)
+    expect(
+      compileForm(
+        checkDefinition(
+          { fields: [{ name: 'n', type: 'text', label: 'N', rules: { maxLength: 10 } }] },
+          limits,
+        ),
+      ).check({ n: decomposed }).ok,
+    ).toBe(true)
   })
 
   it('keeps markup in answers as plain characters (escaping is the renderer’s job)', () => {

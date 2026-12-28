@@ -79,7 +79,12 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
     ): Handler =>
     (ctx) =>
       boundary(logger, action, async () => {
-        if (ctx.user === null) return problem('form_builder_unauthenticated')
+        if (ctx.user === null) {
+          // RFC 9110 §15.5.2: a 401 names the scheme; the framework's own 401s say Bearer too.
+          const response = problem('form_builder_unauthenticated')
+          response.headers.set('www-authenticate', 'Bearer')
+          return response
+        }
         if (options.tenancy && currentTenant() === undefined)
           return problem('form_builder_tenant_required')
         return work(ctx, ctx.user, options.policies())
@@ -284,7 +289,13 @@ export function createAdminHandlers(options: AdminHandlerOptions): AdminHandlers
       if (row === undefined) return problem('form_builder_not_found')
       const form = await visibleForm(String(row['form_id']), registry, user)
       await need(registry, 'deleteSubmissions', user, form)
-      await submissions.delete(row)
+      const failed = await submissions.delete(row)
+      if (failed > 0)
+        logger.warn('form-builder: some files could not be deleted', {
+          form: Number(form['id']),
+          submission: Number(row['id']),
+          files: failed,
+        })
       return json(204, null)
     }),
 

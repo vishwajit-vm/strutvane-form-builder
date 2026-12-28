@@ -35,12 +35,19 @@ export const MAX_RETENTION_DAYS = 3650
  * const limits: RateLimitSettings = { perAddress: 10, perAddressWindowSeconds: 600, perForm: 500, perFormWindowSeconds: 3600 }
  */
 export interface RateLimitSettings {
-  /** Submissions one address may send to one form per window. */
+  /** Attempts one address may make on one form per window. */
   readonly perAddress: number
   readonly perAddressWindowSeconds: number
-  /** Submissions one form accepts per window, from everyone. */
+  /**
+   * Attempts one address may make on any link per address window, counted before the link is
+   * looked up (so made-up links are limited too). An IPv6 address counts by its /64.
+   */
+  readonly perAddressAllForms: number
+  /** Accepted submissions (valid, not caught by the honeypot) one form takes per window. */
   readonly perForm: number
   readonly perFormWindowSeconds: number
+  /** Notification mails one team (or the app, without teams) sends per hour. */
+  readonly mailsPerHour: number
 }
 
 /**
@@ -80,16 +87,20 @@ const KNOWN_KEYS = [
 const RATE_KEYS = [
   'perAddress',
   'perAddressWindowSeconds',
+  'perAddressAllForms',
   'perForm',
   'perFormWindowSeconds',
+  'mailsPerHour',
 ] as const
 
 /** The default rate limits. */
 export const DEFAULT_RATE_LIMIT: RateLimitSettings = Object.freeze({
   perAddress: 10,
   perAddressWindowSeconds: 600,
+  perAddressAllForms: 30,
   perForm: 500,
   perFormWindowSeconds: 3600,
+  mailsPerHour: 200,
 })
 
 /**
@@ -174,6 +185,13 @@ function rateLimit(raw: unknown): RateLimitSettings {
       86_400,
       DEFAULT_RATE_LIMIT.perAddressWindowSeconds,
     ),
+    perAddressAllForms: whole(
+      input['perAddressAllForms'],
+      'rateLimit.perAddressAllForms',
+      1,
+      1_000_000,
+      DEFAULT_RATE_LIMIT.perAddressAllForms,
+    ),
     perForm: whole(
       input['perForm'],
       'rateLimit.perForm',
@@ -187,6 +205,13 @@ function rateLimit(raw: unknown): RateLimitSettings {
       1,
       86_400,
       DEFAULT_RATE_LIMIT.perFormWindowSeconds,
+    ),
+    mailsPerHour: whole(
+      input['mailsPerHour'],
+      'rateLimit.mailsPerHour',
+      1,
+      1_000_000,
+      DEFAULT_RATE_LIMIT.mailsPerHour,
     ),
   })
 }

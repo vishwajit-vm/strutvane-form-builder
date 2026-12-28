@@ -12,7 +12,7 @@ import { FormBuilderError } from './errors.ts'
 import type { Row } from './orm.ts'
 import { type FormService, type FormView, type VersionView, viewOf } from './service.ts'
 import { type SubmissionService, type SubmissionView, tenantNow } from './submissions.ts'
-import { deleteFiles } from './uploads.ts'
+import { deleteFiles, sweepForm } from './uploads.ts'
 
 /**
  * The app-facing form builder.
@@ -110,9 +110,14 @@ export class FormBuilder {
    */
   async deleteRow(row: Row): Promise<number> {
     // Keys first: once the rows are gone (cascade), nothing says which files were theirs.
-    const keys = await this.submissions.fileKeysOfForm(Number(row['id']))
+    const formId = Number(row['id'])
+    const keys = await this.submissions.fileKeysOfForm(formId)
     await this.forms.delete(row)
-    return (await deleteFiles(this.submissions.place(), keys)).length
+    const place = this.submissions.place()
+    const failed = (await deleteFiles(place, keys)).length
+    // Then the whole folder: files no row named (a submission racing the delete, a crash
+    // between storing a file and writing its row) must not outlive the form either.
+    return failed + (await sweepForm(place, formId))
   }
 
   /**
@@ -127,16 +132,16 @@ export class FormBuilder {
   }
 
   /**
-   * Delete one submission and its files.
+   * Delete one submission and its files. Returns the number of files the disk refused to delete.
    *
    * @throws FormBuilderError `form_builder_not_found`
    * @example
    * await forms().deleteSubmission(12)
    */
-  async deleteSubmission(id: number | string): Promise<void> {
+  async deleteSubmission(id: number | string): Promise<number> {
     const row = await this.submissions.row(id)
     if (row === undefined) throw new FormBuilderError('form_builder_not_found')
-    await this.submissions.delete(row)
+    return this.submissions.delete(row)
   }
 
   /** The current tenant (`null` without one). */

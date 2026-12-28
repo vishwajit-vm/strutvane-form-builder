@@ -22,6 +22,9 @@ import {
  */
 export const SUBMITTED_TYPE = 'form-builder.submitted'
 
+/** The most submission mails one address gets per hour. */
+export const MAILS_PER_ADDRESS_PER_HOUR = 30
+
 /**
  * The submission notification.
  *
@@ -33,6 +36,9 @@ export const FormSubmitted: ReturnType<
 > = defineNotification<{ readonly form: string; readonly submission: number }>({
   type: SUBMITTED_TYPE,
   via: () => ['mail'],
+  // At most this many per address per hour (the framework counts per team): notify addresses
+  // are not verified, so one inbox can't be flooded through a busy or abused form.
+  rateLimit: { max: MAILS_PER_ADDRESS_PER_HOUR, perSeconds: 3600 },
   toMail: (_notifiable, data, ctx) =>
     new MailNotification()
       .subject(ctx.t('form-builder.mail.subject', { form: data.form }))

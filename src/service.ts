@@ -28,7 +28,7 @@ import {
   type FormStatus,
   storedSettings,
 } from './input.ts'
-import { isPublicKey, newPublicKey } from './keys.ts'
+import { isPublicKey, keyHash, newPublicKey } from './keys.ts'
 import { idOf } from './names.ts'
 import { type FormModels, models, type Row } from './orm.ts'
 import { keysetPage, type Page } from './page.ts'
@@ -168,7 +168,7 @@ export class FormService {
             created_by: createdBy,
           })
           await endpoints.forceCreate({
-            public_key: key,
+            key_hash: keyHash(key),
             owner_tenant: currentTenant() ?? null,
             form_id: Number(created['id']),
           })
@@ -367,7 +367,7 @@ export class FormService {
    */
   async resolveKey(key: string): Promise<LinkTarget | undefined> {
     if (!isPublicKey(key)) return undefined
-    const found = await this.models.endpoints.query().where('public_key', key).first()
+    const found = await this.models.endpoints.query().where('key_hash', keyHash(key)).first()
     if (found === undefined) return undefined
     const tenant = found['owner_tenant']
     const formId = idOf(String(found['form_id']))
@@ -385,8 +385,13 @@ export class FormService {
   async delete(row: Row): Promise<void> {
     const { forms, endpoints } = this.models
     await forms.transaction(async () => {
-      const links = await endpoints.query().where('form_id', Number(row['id'])).get()
-      for (const link of links) if (link['public_key'] === row['public_key']) await link.delete()
+      // By the key's hash and the form id: never another team's link, whatever ids collide.
+      const links = await endpoints
+        .query()
+        .where('key_hash', keyHash(String(row['public_key'])))
+        .where('form_id', Number(row['id']))
+        .get()
+      for (const link of links) await link.delete()
       await row.delete()
     })
   }

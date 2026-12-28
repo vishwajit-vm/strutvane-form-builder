@@ -6,8 +6,10 @@
  *   answers `409` (the link's holder already knows it exists).
  * - **Tenancy:** the key is resolved in the global link table; everything after that runs in the
  *   form's tenant (`runWithTenant`), so the guest needs no team and the rows stay behind RLS.
- * - **Abuse:** the per-address limit is counted before the body is read; the honeypot answers
- *   exactly like a success and stores nothing; multipart limits come from the form itself.
+ * - **Abuse:** an address is counted on any link before the key is looked up, and per form before
+ *   the body is read; a form's own budget counts accepted answers only (`ratelimit.ts`). The
+ *   honeypot answers exactly like a success and stores nothing; multipart limits come from the
+ *   form itself; notification mails draw on an hourly budget per team.
  * - **Validity is decided here**, by the validator compiled from the published version.
  *
  * @module
@@ -22,13 +24,13 @@ import type { Logger } from '@strutvane/framework/contracts'
 import { currentTenant, runWithTenant } from '@strutvane/framework/database'
 import type { FormBuilder } from '../builder.ts'
 import { type FieldDefinition, type FormDefinition, isPlainObject } from '../definition.ts'
-import { invalid } from '../errors.ts'
+import { invalid, isFormBuilderError } from '../errors.ts'
 import { storedSettings } from '../input.ts'
 import { isPublicKey } from '../keys.ts'
 import { notifySubmission } from '../notify.ts'
 import type { Row } from '../orm.ts'
 import { actorIdOf, mayForm } from '../policy.ts'
-import { countAttempt, type Limiter } from '../ratelimit.ts'
+import { countAccepted, countAddress, countForm, type Limiter, takeMail } from '../ratelimit.ts'
 import type { LiveVersion } from '../service.ts'
 import { subjectOf } from '../service.ts'
 import type { Handler } from './admin.ts'
@@ -50,7 +52,7 @@ export interface PublicHandlerOptions {
   readonly tenancy: boolean
   /** The rate limiter (`undefined`: no cache bound; submissions are refused as unavailable). */
   readonly limiter: () => Limiter | undefined
-  /** The salt of the address hashes (from APP_KEY). */
+  /** The salt of the address hashes (derived from the app key). */
   readonly salt: string
   readonly notifications: () => NotificationManager | undefined
   /** The default thank-you text (catalog). */
@@ -78,6 +80,8 @@ export function createPublicHandlers(options: PublicHandlerOptions): PublicHandl
   const { builder, logger } = options
   const { forms, submissions } = builder
   const settings = forms.settings
+  /** The "no cache" warning is logged once, not on every anonymous request. */
+  let warnedNoCache = false
 
   /**
    * Resolve the key and run `work` in the form's tenant with the form row, or answer the same 404.
@@ -104,7 +108,21 @@ export function createPublicHandlers(options: PublicHandlerOptions): PublicHandl
           return problem('form_builder_not_found')
       }
       if (form['status'] === 'closed') return problem('form_builder_closed')
-      const live = await forms.currentVersion(form)
+      let live: LiveVersion | undefined
+      try {
+        live = await forms.currentVersion(form)
+      } catch (error) {
+        // A stored version that no longer passes (the honeypot setting now names one of its
+        // fields, a row edited by hand): never show its issues to the public.
+        if (!isFormBuilderError(error) || error.code !== 'form_builder_validation_failed')
+          throw error
+        logger.warn('form-builder: a published version no longer passes its checks', {
+          form: Number(form['id']),
+          issues: error.issues.map((item) => item.code),
+          hint: 'Publish the form again, or change the setting that conflicts with it.',
+        })
+        return problem('form_builder_unavailable')
+      }
       if (live === undefined) return problem('form_builder_not_found')
       return work(form, live)
     }
@@ -136,14 +154,20 @@ export function createPublicHandlers(options: PublicHandlerOptions): PublicHandl
         if (!isPublicKey(key)) return problem('form_builder_not_found')
         const limiter = options.limiter()
         if (limiter === undefined) {
-          logger.warn('form-builder: no cache is bound, so submissions can not be rate limited', {
-            hint: 'Configure a cache store (config/cache.ts); public submissions are refused until then.',
-          })
+          if (!warnedNoCache)
+            logger.warn('form-builder: no cache is bound, so submissions can not be rate limited', {
+              hint: 'Configure a cache store (config/cache.ts); public submissions are refused until then.',
+            })
+          warnedNoCache = true
           return problem('form_builder_unavailable')
         }
-        // Before the key is resolved or the body read: floods of any shape are counted.
-        await countAttempt(limiter, settings.rateLimit, options.salt, ctx.ip, key)
+        const limits = settings.rateLimit
+        // Before the key is resolved or the body read, and with no link key in the counter:
+        // made-up links are limited like real ones and can't each start fresh counters.
+        await countAddress(limiter, limits, options.salt, ctx.ip)
         return open(ctx, async (form, live) => {
+          const formRef = `${currentTenant() ?? ''}:${String(form['id'])}`
+          await countForm(limiter, limits, options.salt, ctx.ip, formRef)
           parseNoQuery(ctx.query)
           const formSettings = storedSettings(form['settings'])
           const thanks = formSettings.successMessage ?? options.thanks()
@@ -158,6 +182,8 @@ export function createPublicHandlers(options: PublicHandlerOptions): PublicHandl
             }
             const result = live.validator.check(input.values)
             if (!result.ok) throw invalid(result.issues)
+            // The form's own budget counts accepted answers only, so junk can't lock it.
+            await countAccepted(limiter, limits, options.salt, formRef)
             const submitter =
               form['access'] === 'members' && ctx.user !== null ? actorIdOf(ctx.user) : null
             const id = await submissions.submit(form, live, result.value, submitter)
@@ -165,7 +191,7 @@ export function createPublicHandlers(options: PublicHandlerOptions): PublicHandl
               form: Number(form['id']),
               submission: id,
             })
-            await notify(form, formSettings.notify, id)
+            await notify(limiter, form, formSettings.notify, id)
             return accepted()
           } finally {
             await input.cleanup()
@@ -174,7 +200,12 @@ export function createPublicHandlers(options: PublicHandlerOptions): PublicHandl
       }),
   }
 
-  async function notify(form: Row, addresses: readonly string[], id: number): Promise<void> {
+  async function notify(
+    limiter: Limiter,
+    form: Row,
+    addresses: readonly string[],
+    id: number,
+  ): Promise<void> {
     if (addresses.length === 0) return
     const manager = options.notifications()
     if (manager === undefined) {
@@ -183,7 +214,21 @@ export function createPublicHandlers(options: PublicHandlerOptions): PublicHandl
       })
       return
     }
-    const failed = await notifySubmission(manager, addresses, String(form['name']), id)
+    // Notify addresses are typed by form editors and not verified, so each team's mail is
+    // budgeted: the app's domain can't be used to send mail in bulk.
+    const owner = currentTenant() ?? ''
+    const allowed: string[] = []
+    for (const address of addresses)
+      if (await takeMail(limiter, settings.rateLimit, options.salt, owner)) allowed.push(address)
+    if (allowed.length < addresses.length)
+      logger.warn('form-builder: the hourly mail budget is spent; some mails were not sent', {
+        form: Number(form['id']),
+        submission: id,
+        skipped: addresses.length - allowed.length,
+        hint: 'Raise rateLimit.mailsPerHour in config/form-builder.ts if this is expected.',
+      })
+    if (allowed.length === 0) return
+    const failed = await notifySubmission(manager, allowed, String(form['name']), id)
     if (failed > 0)
       logger.warn('form-builder: a submission mail failed', {
         form: Number(form['id']),

@@ -15,7 +15,15 @@ import { notifySubmission } from '../src/notify.ts'
 import type { Row } from '../src/orm.ts'
 import { keysetPage, MAX_SCAN } from '../src/page.ts'
 import { actorIdOf, formGuard, mayForm } from '../src/policy.ts'
-import { countAttempt, type Limiter, saltOf } from '../src/ratelimit.ts'
+import {
+  addressBucket,
+  countAccepted,
+  countAddress,
+  countForm,
+  type Limiter,
+  saltOf,
+  takeMail,
+} from '../src/ratelimit.ts'
 import { formBuilderScreens, formsScreen, submissionsScreen } from '../src/screens.ts'
 import { DEFAULT_RATE_LIMIT, resolveSettings } from '../src/settings.ts'
 import { codePoints, hasForbiddenCharacters, plainText } from '../src/text.ts'
@@ -446,7 +454,7 @@ describe('keysetPage', () => {
   })
 })
 
-describe('countAttempt', () => {
+describe('rate limits', () => {
   function memoryLimiter(): Limiter & { readonly keys: string[] } {
     const counts = new Map<string, number>()
     const keys: string[] = []
@@ -463,30 +471,82 @@ describe('countAttempt', () => {
       },
     }
   }
+  const salt = saltOf('derived-secret')
+  const limits = {
+    perAddress: 2,
+    perAddressWindowSeconds: 60,
+    perAddressAllForms: 3,
+    perForm: 2,
+    perFormWindowSeconds: 60,
+    mailsPerHour: 2,
+  }
 
-  it('limits per address and per form, and never keeps the address', async () => {
+  it('counts an address on any link, without the link in the key', async () => {
     const limiter = memoryLimiter()
-    const salt = saltOf('base64:secret') // trufflehog:ignore
-    const limitsSmall = {
-      perAddress: 2,
-      perAddressWindowSeconds: 60,
-      perForm: 3,
-      perFormWindowSeconds: 60,
-    }
-    await countAttempt(limiter, limitsSmall, salt, '198.51.100.7', 'k')
-    await countAttempt(limiter, limitsSmall, salt, '198.51.100.7', 'k')
-    await expect(
-      countAttempt(limiter, limitsSmall, salt, '198.51.100.7', 'k'),
-    ).rejects.toMatchObject({
+    for (let n = 0; n < 3; n += 1) await countAddress(limiter, limits, salt, '198.51.100.7')
+    await expect(countAddress(limiter, limits, salt, '198.51.100.7')).rejects.toMatchObject({
       code: 'form_builder_rate_limited',
       retryAfter: 43,
     })
-    await countAttempt(limiter, limitsSmall, salt, '198.51.100.8', 'k')
-    await expect(
-      countAttempt(limiter, limitsSmall, salt, '198.51.100.9', 'k'),
-    ).rejects.toMatchObject({ code: 'form_builder_rate_limited' })
+    await countAddress(limiter, limits, salt, '198.51.100.8')
+    expect(new Set(limiter.keys).size).toBe(2)
     expect(limiter.keys.some((key) => key.includes('198.51.100'))).toBe(false)
+  })
+
+  it('counts an address per form, and accepted answers per form', async () => {
+    const limiter = memoryLimiter()
+    await countForm(limiter, limits, salt, '198.51.100.7', ':1')
+    await countForm(limiter, limits, salt, '198.51.100.7', ':1')
+    await expect(countForm(limiter, limits, salt, '198.51.100.7', ':1')).rejects.toMatchObject({
+      code: 'form_builder_rate_limited',
+    })
+    await countForm(limiter, limits, salt, '198.51.100.7', ':2')
+    await countAccepted(limiter, limits, salt, ':1')
+    await countAccepted(limiter, limits, salt, ':1')
+    await expect(countAccepted(limiter, limits, salt, ':1')).rejects.toMatchObject({
+      code: 'form_builder_rate_limited',
+    })
+  })
+
+  it('budgets mail per owner', async () => {
+    const limiter = memoryLimiter()
+    expect(await takeMail(limiter, limits, salt, 'a')).toBe(true)
+    expect(await takeMail(limiter, limits, salt, 'a')).toBe(true)
+    expect(await takeMail(limiter, limits, salt, 'a')).toBe(false)
+    expect(await takeMail(limiter, limits, salt, 'b')).toBe(true)
+  })
+
+  it('groups IPv6 by /64 and maps IPv4-mapped addresses to IPv4', () => {
+    expect(addressBucket('198.51.100.7')).toBe('198.51.100.7')
+    expect(addressBucket('2001:db8:1:2:aaaa:bbbb:cccc:dddd')).toBe('2001:db8:1:2::/64')
+    expect(addressBucket('2001:db8:1:2::1')).toBe('2001:db8:1:2::/64')
+    expect(addressBucket('2001:DB8:1:2:ffff::')).toBe('2001:db8:1:2::/64')
+    expect(addressBucket('[2001:db8:1:2::9]')).toBe('2001:db8:1:2::/64')
+    expect(addressBucket('fe80::1%eth0')).toBe('fe80:0:0:0::/64')
+    expect(addressBucket('2001:db8::')).toBe('2001:db8:0:0::/64')
+    expect(addressBucket('::')).toBe('0:0:0:0::/64')
+    expect(addressBucket('::ffff:198.51.100.7')).toBe('198.51.100.7')
+    expect(addressBucket('::ffff:c633:6407')).toBe('198.51.100.7')
+    expect(addressBucket('64:ff9b::198.51.100.7')).toBe('64:ff9b:0:0::/64')
+    expect(addressBucket('unknown')).toBe('unknown')
+    expect(addressBucket('not:an:ip')).toBe('not:an:ip')
     expect(saltOf('a')).not.toBe(saltOf('b'))
+  })
+
+  it('never throws on any address, and buckets every address of one /64 together', () => {
+    fc.assert(
+      fc.property(fc.string(), (text) => {
+        expect(typeof addressBucket(text)).toBe('string')
+      }),
+      { numRuns: 500 },
+    )
+    fc.assert(
+      fc.property(fc.ipV6(), (address) => {
+        const bucket = addressBucket(address)
+        expect(bucket.endsWith('::/64') || /^\d+\.\d+\.\d+\.\d+$/.test(bucket)).toBe(true)
+      }),
+      { numRuns: 500 },
+    )
   })
 })
 

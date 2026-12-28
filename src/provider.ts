@@ -3,15 +3,17 @@
  * screens, messages and the prune command (RFC-0040).
  *
  * Connections used (integration map): container tokens (`PolicyRegistryToken`, `LoggerToken`,
- * `ClockToken`, `MessagesToken`, `StorageManagerToken`, `CacheToken`, `NotificationManagerToken`,
+ * `ClockToken`, `MessagesToken`, `StorageManagerToken`, `CacheToken`, `KeyringToken`, `NotificationManagerToken`,
  * `ScreenRegistryToken`, and its own `FormBuilderToken`), HTTP routes, the manifest's screens, a
  * console command and the installer.
  *
  * @module
  */
+import { randomBytes } from 'node:crypto'
 import {
   type Application,
   CacheToken,
+  KeyringToken,
   NotificationManagerToken,
   PolicyRegistryToken,
   RateLimiter,
@@ -102,7 +104,7 @@ export class FormBuilderServiceProvider extends ServiceProvider {
               limiter = new RateLimiter(app.make(CacheToken).store())
             return limiter
           },
-          salt: saltOf(app.env('APP_KEY') ?? ''),
+          salt: rateLimitSalt(app),
           notifications: () =>
             app.container.has(NotificationManagerToken)
               ? app.make(NotificationManagerToken)
@@ -191,6 +193,24 @@ export class FormBuilderServiceProvider extends ServiceProvider {
 }
 
 export default FormBuilderServiceProvider
+
+/**
+ * The salt of the rate limiter's address hashes: derived through the app's keyring (its own
+ * purpose, so it is never the key itself). Without a keyring (no `APP_KEY`), a random salt for
+ * this process: counters still work, and the hashes can't be reversed with a known salt.
+ *
+ * @example
+ * rateLimitSalt(app)
+ */
+export function rateLimitSalt(app: Application): string {
+  try {
+    if (app.container.has(KeyringToken))
+      return saltOf(app.make(KeyringToken).derive('form-builder.rate-limit').toString('hex'))
+  } catch {
+    // No usable key: fall through to a per-process salt.
+  }
+  return saltOf(randomBytes(32).toString('hex'))
+}
 
 /**
  * Does the app have tenancy (`config/tenancy.ts` with `enabled: true`)?

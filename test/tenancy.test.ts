@@ -68,6 +68,24 @@ describe.each([
     expect(csv).not.toContain('for B')
   })
 
+  it('keeps uploads per tenant: another team’s admin gets the same 404 for a file', async () => {
+    const t = await formsApp({ engine, tenancy: true, runtimeRole })
+    const form = await publishedForm(t, adminA, {
+      fields: [{ name: 'cv', type: 'file', label: 'CV', rules: { accept: ['application/pdf'] } }],
+    })
+    const data = new FormData()
+    data.append('cv', new Blob([new TextEncoder().encode('%PDF-1.4\n%%EOF\n')]), 'cv.pdf')
+    expect(
+      (await t.call('POST', `/api/_forms/public/${form.publicKey}`, { raw: data })).status,
+    ).toBe(201)
+    const [submission] = (await t.json('GET', '/api/_forms/submissions', { actor: adminA })).body[
+      'data'
+    ] as { id: number }[]
+    const path = `/api/_forms/submissions/${submission?.id}/files/cv/0`
+    expect((await t.call('GET', path, { actor: adminA })).status).toBe(200)
+    expect((await t.call('GET', path, { actor: adminB })).status).toBe(404)
+  })
+
   it('lets only members of the owner tenant answer a members form', async () => {
     const t = await formsApp({ engine, tenancy: true, runtimeRole })
     const form = await publishedForm(t, adminA, { access: 'members' })

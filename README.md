@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Package | `@strutvane/form-builder` |
-| Needs | `@strutvane/framework` `^0.5.0` (peer) |
+| Needs | `@strutvane/framework` `^0.5.8` (peer) |
 | License | MIT |
 
 ## What you get
@@ -17,9 +17,9 @@
 - **Versions:** you edit a draft and publish it as an immutable version. Each submission keeps the version it was made with, so old answers still read correctly after the form changes.
 - **Links:** every form has an unguessable public key. `public` forms take answers from anyone with the link; `members` forms only from signed-in users your policy allows (`submit`). Unknown, draft and not-allowed links all answer the same 404.
 - **Uploads** go through the framework's multipart parser and storage. Files are judged by their sniffed type, never the client's; active content (HTML, SVG, scripts) is refused even if a form accepts it. Files are stored privately and served back only as attachments to people allowed to read the answers.
-- **Spam protection:** a honeypot field (a filled one gets a normal-looking reply and stores nothing) and two rate limits (per address and form, and per form). No third-party CAPTCHA.
+- **Spam protection:** a honeypot field (a filled one gets a normal-looking reply and stores nothing) and rate limits: per address on any link and per address and form (both before the body is read; an IPv6 client counts by its /64), and per form on accepted answers only. No third-party CAPTCHA.
 - **CSV export**, streamed, with spreadsheet formula injection neutralised (`= + - @` and tab/CR prefixes), capped at `export.maxRows`.
-- **Notification mails** to each form's `notify` addresses, through the framework's notifications. The mail names the form and the submission id; it never contains the answers.
+- **Notification mails** to each form's `notify` addresses, through the framework's notifications. The mail names the form and the submission id; it never contains the answers. Notify addresses aren't verified, so mail is budgeted per team (`rateLimit.mailsPerHour`) and per address (30 an hour).
 - **Retention:** a default and a per-form `retentionDays`; `node strut form-builder:prune [--dry-run]` deletes older answers and their files, team by team.
 - Two **admin screens** (forms, submissions) in the ui manifest, and a JSON API under `/api/_forms`. Deny by default.
 
@@ -50,7 +50,7 @@ export default defineConfig(() => ({
   disk: 'local',           // must be private: submissions hold personal data
   honeypot: 'website',
   retentionDays: null,     // keep until deleted; a form's own retentionDays wins
-  rateLimit: { perAddress: 10, perAddressWindowSeconds: 600, perForm: 500, perFormWindowSeconds: 3600 },
+  rateLimit: { perAddress: 10, perAddressWindowSeconds: 600, perAddressAllForms: 30, perForm: 500, perFormWindowSeconds: 3600, mailsPerHour: 200 },
   uploads: { maxFileSize: '10MB' },   // at most 25MB
   export: { maxRows: 50000 },
   routes: true,
@@ -101,6 +101,10 @@ App code is trusted like the ORM (no policy checks) and always runs in the curre
 | `POST /api/_forms/public/<key>` | (`submit` for members forms) | answer: JSON, or `multipart/form-data` for forms with files |
 
 Errors are RFC 9457 problems with a stable `code` (`form_builder_*`) and per-field `issues`. A form you may not view answers 404 everywhere, never 403.
+
+## Privacy
+
+Answers are personal data. Retention defaults to keeping them until deleted: set `retentionDays` (or a form's own) and schedule `form-builder:prune`. Deleting a submission or a form deletes its files. The global link table holds only hashes of the public keys.
 
 ## Rendering
 

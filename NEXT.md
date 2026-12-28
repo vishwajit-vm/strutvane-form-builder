@@ -8,13 +8,15 @@ Branch: `feat/form-builder-0.1` (from `origin/main`, which held only README and 
 - Tests (`test/`, 120 passing locally, coverage 96 / 90 / 97.5 / 97.4): validator and definition (fuzzed), units (CSV formula fuzz, Content-Disposition fuzz, settings, input, paging, rate limit), admin HTTP and public HTTP on SQLite + PGlite (enumeration, members forms, honeypot, rate limits, uploads, active content, notifications), tenancy on both engines + RLS as a runtime role, installer, provider, type-level.
 - README.
 
+- Security review of the whole package: every finding fixed with a regression test (rate limits in three steps with IPv6 /64 grouping, hashed keys in the global link table, mail budgets, folder sweep on form delete, early length refusal, keyring-derived salt, 503 for a stored version that no longer passes, `WWW-Authenticate` on 401, peer floor `^0.5.8`). 142 tests locally.
+- RFC-0040 (hub#96) updated to match, with gaps 10-13.
+
 ## Half-done
 - Nothing in code.
 
 ## Next
-- Gate 3x (lane a), security review of the diff, fix findings with regression tests, gate 3x again.
-- RFC-0040: add gaps found while testing (upload order within a field follows upload completion; notifications are sent in the request until a queue seam is used).
-- PR (held until RFC-0040 is accepted).
+- Gate 3x (lane a), then the PR (held until RFC-0040 is accepted).
+- 0.2: key rotation (`POST /{form}/rotate-key`), verified notify addresses, queued mail after commit, a CAPTCHA / proof-of-work hook, erasure lookup by submitter.
 
 ## How to verify
 - `npm ci` then `npm run ci` (3x green before any PR).

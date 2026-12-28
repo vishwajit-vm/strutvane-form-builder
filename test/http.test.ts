@@ -37,7 +37,9 @@ async function submit(t: FormsApp, key: string, body: unknown, ip?: string) {
 describe.each(['sqlite', 'pglite'] as const)('admin API (%s)', (engine) => {
   it('requires sign-in and the policy, and hides forms the reader may not view behind the same 404', async () => {
     const t = await formsApp({ engine })
-    expect((await t.json('GET', '/api/_forms')).status).toBe(401)
+    const anonymous = await t.json('GET', '/api/_forms')
+    expect(anonymous.status).toBe(401)
+    expect(anonymous.headers.get('www-authenticate')).toBe('Bearer')
     expect((await t.json('GET', '/api/_forms', { actor: nobody })).body['code']).toBe(
       'form_builder_forbidden',
     )

@@ -34,9 +34,17 @@ export default defineConfig(() => ({
   honeypot: 'website',
   // Days answers are kept (null: until deleted). A form's own retentionDays wins.
   retentionDays: null,
-  // Public submissions per address and form, and per form. Behind a proxy, set trustProxy in
-  // config/app.ts, or every visitor shares one address.
-  rateLimit: { perAddress: 10, perAddressWindowSeconds: 600, perForm: 500, perFormWindowSeconds: 3600 },
+  // Public submissions: attempts per address and form, attempts per address on any link (an IPv6
+  // address counts by its /64), accepted answers per form, and notification mails per team per
+  // hour. Behind a proxy, set trustProxy in config/app.ts, or every visitor shares one address.
+  rateLimit: {
+    perAddress: 10,
+    perAddressWindowSeconds: 600,
+    perAddressAllForms: 30,
+    perForm: 500,
+    perFormWindowSeconds: 3600,
+    mailsPerHour: 200,
+  },
   uploads: { maxFileSize: '10MB' },
   export: { maxRows: 50000 },
   routes: true,
@@ -148,8 +156,8 @@ export function migrationSource(tenancy: boolean, column = 'tenant_id'): string 
 // - form_builder_forms: one row per form (its draft and settings).
 // - form_builder_versions: immutable published definitions; answers point at the one they used.
 // - form_builder_submissions: the answers (declared fields only; no address or user agent).
-// - form_builder_endpoints: public link key -> (team, form). Global, so a guest without a team can
-//   open a link; it holds no form content.
+// - form_builder_endpoints: SHA-256 of a public link key -> (team, form). Global, so a guest
+//   without a team can open a link; it holds no form content and never the key itself.
 export default migration({
   up(schema) {
     schema.create(
@@ -201,10 +209,10 @@ ${tenant}        t.foreignId('form_id').constrained('form_builder_forms').cascad
       'form_builder_endpoints',
       (t) => {
         t.id()
-        t.string('public_key', 32)
+        t.string('key_hash', 64)
         t.uuid('owner_tenant').nullable()
         t.bigInteger('form_id')
-        t.unique(['public_key'])
+        t.unique(['key_hash'])
         t.index(['form_id'])
       },
       { internal: true${global} },

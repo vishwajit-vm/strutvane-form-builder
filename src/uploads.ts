@@ -141,6 +141,42 @@ export async function deleteFiles(place: FilePlace, keys: readonly string[]): Pr
   return failed
 }
 
+/** Most list pages one sweep reads (each up to the disk's page size), so a sweep is bounded. */
+export const MAX_SWEEP_PAGES = 200
+
+/**
+ * Delete every file under `form-builder/<formId>/` on the tenant's disk, best effort. A form's
+ * submissions list their files, but a submission that arrived while the form was being deleted,
+ * or a process that stopped between storing a file and writing its row, leaves files no row
+ * names; personal data must not outlive the form, so the whole folder is swept. Returns the
+ * number of files that could not be deleted (or listed).
+ *
+ * @example
+ * const failed = await sweepForm(place, 3)
+ */
+export async function sweepForm(place: FilePlace, formId: number): Promise<number> {
+  const disk = diskOf(place)
+  let failed = 0
+  let cursor: string | undefined
+  for (let page = 0; page < MAX_SWEEP_PAGES; page += 1) {
+    let listed: Awaited<ReturnType<StorageDisk['list']>>
+    try {
+      listed = await disk.list(`form-builder/${formId}/`, cursor === undefined ? {} : { cursor })
+    } catch {
+      return failed + 1
+    }
+    failed += (
+      await deleteFiles(
+        place,
+        listed.items.map((item) => item.key),
+      )
+    ).length
+    if (listed.nextCursor === undefined) return failed
+    cursor = listed.nextCursor
+  }
+  return failed + 1
+}
+
 /**
  * The stored files of one answer (an array of descriptors), read leniently: anything that isn't a
  * descriptor is skipped.
