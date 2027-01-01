@@ -1,5 +1,12 @@
 # @strutvane/form-builder
 
+## 0.1.2
+
+### Patch Changes
+
+- 96d0da2: Accepts @strutvane/framework 0.7: the peer range and `strutvane.compat` become `^0.5.8 || ^0.6.0 || ^0.7.0`, so the package installs next to framework 0.7.0 and the 0.7 CLI loads it. The lower bound is unchanged.
+- 7537fbe: `node strut form-builder:prune` now exists (#13). `node strut` finds a package's commands through package.json `strutvane.commands` before the app boots, and this package declared none, so the command answered "Unknown command" and the daily schedule the README suggests never deleted old answers. The new `dist/cli.mjs` module exposes the provider's command, which boots the app and runs the command the provider registered; a missing provider is a configuration error (exit 3) that says to add `FormBuilderServiceProvider`. The README status line no longer says "not on npm yet".
+
 ## 0.1.1
 
 ### Patch Changes
