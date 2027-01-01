@@ -1,6 +1,6 @@
 {
   "name": "@strutvane/form-builder",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Admin-designed forms for Strutvane apps: versioned definitions, server-side validation compiled to Standard Schema, public and members-only submission endpoints, per-tenant submissions with uploads, CSV export, notifications, spam protection and retention.",
   "keywords": [
     "strutvane",
