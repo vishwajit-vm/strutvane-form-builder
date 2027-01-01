@@ -8,7 +8,7 @@
 |---|---|
 | Package | `@strutvane/form-builder` |
 | Needs | `@strutvane/framework` `^0.5.8 || ^0.6.0` (peer) |
-| License | MIT |
+| License | MIT © Vishwajit Mall |
 
 ## What you get
 
@@ -133,3 +133,9 @@ Labels, help texts, options and answers are stored as plain text: render them as
 ## Development
 
 `npm ci`, then `npm run ci` (Biome → tsc → Vitest with coverage → tsdown). No Docker: SQLite and PGlite run in process.
+
+## Author
+
+Strutvane is created and maintained by **Vishwajit Mall** — [@vishwajitvm](https://github.com/vishwajitvm) · vishwajitmall50@gmail.com
+
+Trademarks: see [TRADEMARKS.md](TRADEMARKS.md).
