@@ -1,6 +1,6 @@
 # strutvane-form-builder
 
-> **Status: 0.1 in development** (branch `feat/form-builder-0.1`, not on npm yet). Design: hub [RFC-0040](https://github.com/vishwajit-vm/strutvane/blob/main/docs/rfcs/0040-form-builder.md) (accepted, hub#96).
+> **Status: 0.1 on npm** (`npm install @strutvane/form-builder`). Design: hub [RFC-0040](https://github.com/vishwajit-vm/strutvane/blob/main/docs/rfcs/0040-form-builder.md) (accepted, hub#96).
 
 **Admin-designed forms** for [Strutvane](https://github.com/vishwajit-vm/strutvane) apps: contact forms, surveys, applications. Admins define the fields; the server validates every answer; submissions are kept per team (tenant) and can be read, exported and pruned.
 

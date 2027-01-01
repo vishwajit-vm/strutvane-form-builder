@@ -31,4 +31,5 @@ Admin-designed forms for Strutvane apps: versioned definitions (draft → publis
 - `src/service.ts` (forms, versions, links), `src/submissions.ts` (answers, export batches, prune), `src/builder.ts` (the app-facing API, `forms()`).
 - `src/http/`: admin and public handlers; `src/uploads.ts`, `src/csv.ts`, `src/ratelimit.ts`, `src/notify.ts`, `src/screens.ts`.
 - `src/provider.ts` (boot checks: private disk, keyring), `src/installer.ts`, `src/install/stubs.ts`, `src/install/clash.ts`, `src/disks.ts`, `src/commands.ts`.
+- `src/cli.ts`: the `strutvane.commands` module (`dist/cli.mjs`): `node strut` finds commands there, not from providers; each boots the app and runs the provider's command (#13). `test/cli.test.ts` checks that every documented and scheduled command resolves.
 - Tests boot a real Application (`test/helpers/app.ts`) on SQLite or PGlite; `test/tenancy.test.ts` runs RLS as a non-owner role.
