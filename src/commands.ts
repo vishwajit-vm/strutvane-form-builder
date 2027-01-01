@@ -44,8 +44,11 @@ export function pruneCommand(options: PruneCommandOptions): AnyCommand {
     description: 'Delete form submissions older than their retention',
     details:
       "Each form's settings.retentionDays wins, else retentionDays in config/form-builder.ts; forms with neither keep their submissions. Files of deleted submissions are deleted too. With teams, a team that fails stops the run: fix it, then continue with --resume-after.",
+    // --dry-run is the CLI's global flag (count what would be deleted; delete nothing). Declaring
+    // it here too shadowed the global, and framework 0.6.2+ refuses --dry-run for a command that
+    // doesn't say it supports it (dry_run_unsupported), so `--dry-run` never reached the command.
+    supportsDryRun: true,
     flags: {
-      'dry-run': { type: 'boolean', description: 'Count what would be deleted; delete nothing' },
       tenant: { type: 'string', valueName: '<id>', description: 'Prune only this team' },
       'resume-after': {
         type: 'string',
@@ -59,7 +62,7 @@ export function pruneCommand(options: PruneCommandOptions): AnyCommand {
       'node strut form-builder:prune --resume-after=0190a6c2-7f3e-7b51-9f0e-1c2d3e4f5a6b',
     ],
     async run(ctx) {
-      const dryRun = ctx.flags['dry-run'] === true
+      const dryRun = ctx.globals.dryRun === true
       const tenant = ctx.flags.tenant
       const resumeAfter = ctx.flags['resume-after']
       const tenancy = options.tenancy()

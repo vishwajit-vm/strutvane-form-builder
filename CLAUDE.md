@@ -8,7 +8,7 @@ Project memory for Claude Code in this repository. Keep it short, accurate and c
 
 ## What this repo is
 
-Admin-designed forms for Strutvane apps: versioned definitions (draft → publish → immutable versions), a server-side validator compiled from each version to a Standard Schema V1 object, public (secret link) and members-only submission endpoints, per-tenant submissions with uploads, CSV export, notification mails, honeypot + rate limits, and retention. An **add-on**: depends only on `@strutvane/framework` (peer + dev, `^0.5.8`; dev pinned to 0.5.8) through its public subpaths, never on another add-on. Design: hub RFC-0040 (`docs/rfcs/0040-form-builder.md`, accepted in hub#96, decision #166).
+Admin-designed forms for Strutvane apps: versioned definitions (draft → publish → immutable versions), a server-side validator compiled from each version to a Standard Schema V1 object, public (secret link) and members-only submission endpoints, per-tenant submissions with uploads, CSV export, notification mails, honeypot + rate limits, and retention. An **add-on**: depends only on `@strutvane/framework` (peer + dev, `^0.5.8`; dev pinned to 0.8.0) through its public subpaths, never on another add-on. Design: hub RFC-0040 (`docs/rfcs/0040-form-builder.md`, accepted in hub#96, decision #166).
 
 ## Status
 

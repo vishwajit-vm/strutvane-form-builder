@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | Package | `@strutvane/form-builder` |
-| Needs | `@strutvane/framework` `^0.5.8 || ^0.6.0 || ^0.7.0` (peer) |
+| Needs | `@strutvane/framework` `^0.5.8 || ^0.6.0 || ^0.7.0 || ^0.8.0` (peer) |
 | License | MIT © Vishwajit Mall |
 
 ## What you get

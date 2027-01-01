@@ -23,6 +23,7 @@ type Command = {
   run(ctx: {
     args: Record<string, never>
     flags: Record<string, unknown>
+    globals: { dryRun: boolean }
     out: Out
   }): Promise<{ data?: Record<string, unknown>; exitCode?: number }>
 }
@@ -39,7 +40,12 @@ function pruneCommand(t: FormsApp): {
     info: (line) => lines.push(line),
     warn: (line) => lines.push(line),
   }
-  return { lines, run: (flags = {}) => command.run({ args: {}, flags, out }) }
+  return {
+    lines,
+    // --dry-run is the CLI's global flag: it reaches the command as globals.dryRun.
+    run: ({ 'dry-run': dryRun, ...flags } = {}) =>
+      command.run({ args: {}, flags, globals: { dryRun: dryRun === true }, out }),
+  }
 }
 const FIELDS = [{ name: 'a', type: 'text', label: 'A' }]
 
@@ -284,7 +290,11 @@ describe('row-level security (PGlite, runtime role)', () => {
       'form_builder_versions',
       'form_builder_submissions',
     ]) {
-      expect(await count(table), table).toBe(0)
+      // RLS would show the runtime role no rows without a tenant, so framework 0.8 refuses the
+      // statement instead of answering 0 (framework#188).
+      await expect(count(table), table).rejects.toMatchObject({
+        code: 'tenant_bypass_blocked_by_rls',
+      })
       expect(await count(table, TENANT_A), table).toBe(1)
       expect(await count(table, TENANT_B), table).toBe(0)
     }
