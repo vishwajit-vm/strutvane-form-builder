@@ -31,7 +31,9 @@ function prune(t: FormsApp) {
   }
   return {
     lines,
-    run: (flags: Record<string, unknown> = {}) => command.run({ args: {}, flags, out }),
+    // --dry-run is the CLI's global flag: it reaches the command as globals.dryRun.
+    run: ({ 'dry-run': dryRun, ...flags }: Record<string, unknown> = {}) =>
+      command.run({ args: {}, flags, globals: { dryRun: dryRun === true }, out }),
   }
 }
 

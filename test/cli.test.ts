@@ -161,7 +161,10 @@ describe('node strut form-builder:* (#13)', () => {
       (command) => command.name === 'form-builder:prune',
     )
     const { ctx, lines } = context(tempDir('form-builder-cli-run-'))
-    const outcome = await prune?.run({ ...ctx, flags: { 'dry-run': true } })
+    const outcome = await prune?.run({
+      ...ctx,
+      globals: { dryRun: true } as unknown as CommandContext['globals'],
+    })
     expect(outcome?.data).toMatchObject({ deleted: 0, dryRun: true })
     expect(lines.join('\n')).toContain('0 submission(s) would be deleted')
     expect(t.app.state).toBe('booted')
